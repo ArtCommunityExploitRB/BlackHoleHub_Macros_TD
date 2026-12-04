@@ -14,7 +14,7 @@
     Для Auto Execute: SELF_URL (raw-ссылка на этот файл) ИЛИ файл MacrosBHL_LTTD/BlackHoleHub_LTTD.lua
 ]]
 
-local SELF_URL = "https://raw.githubusercontent.com/ArtCommunityExploitRB/BlackHoleHub_LTTD/refs/heads/main/BlackHoleHub_LTTD.lua"
+local SELF_URL = "https://raw.githubusercontent.com/ArtCommunityExploitRB/BlackHoleHub_Macros_TD/refs/heads/main/BlackHoleHub_Macros_TD.lua"
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
