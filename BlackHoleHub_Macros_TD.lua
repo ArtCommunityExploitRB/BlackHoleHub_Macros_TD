@@ -14,7 +14,7 @@
     Для Auto Execute: SELF_URL (raw-ссылка на этот файл) ИЛИ файл MacrosBHL_LTTD/BlackHoleHub_LTTD.lua
 ]]
 
-local SELF_URL = "https://raw.githubusercontent.com/ArtCommunityExploitRB/BlackHoleHub_LTTD/refs/heads/main/BlackHoleHub_LTTD.lua"
+local SELF_URL = "https://raw.githubusercontent.com/ArtCommunityExploitRB/BlackHoleHub_Macros_TD/refs/heads/main/BlackHoleHub_Macros_TD.lua%22))()"
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -241,19 +241,86 @@ local function listMacros()
     return out
 end
 
-local function saveMacro(name, data)
-    if not FS_OK then return false end
+local function toHex(str)
+    return (str:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
+end
+
+-- Очистка данных перед JSON: NaN/inf, «битые» строки, смешанные таблицы, чужие типы
+local function cleanValue(v, depth)
+    depth = depth or 0
+    if depth > 24 then return nil end
+    local t = type(v)
+    if t == "number" then
+        if v ~= v or v == math.huge or v == -math.huge then return 0 end
+        return v
+    elseif t == "string" then
+        if utf8.len(v) == nil then return "bin:" .. toHex(v) end
+        return v
+    elseif t == "boolean" then
+        return v
+    elseif t == "table" then
+        local n = #v
+        local out = {}
+        if n > 0 then
+            for i = 1, n do
+                local c = cleanValue(v[i], depth + 1)
+                if c == nil then c = false end
+                out[i] = c
+            end
+        else
+            for k, val in pairs(v) do
+                local c = cleanValue(val, depth + 1)
+                if c ~= nil then out[tostring(k)] = c end
+            end
+        end
+        return out
+    end
+    return nil
+end
+
+-- возвращает json, примечание  |  nil, текст ошибки
+local function encodeSafe(data)
     local ok, json = pcall(function() return HttpService:JSONEncode(data) end)
-    if not ok then return false end
+    if ok then return json end
+    local firstErr = tostring(json)
+    local cleaned = cleanValue(data)
+    local ok2, json2 = pcall(function() return HttpService:JSONEncode(cleaned) end)
+    if ok2 then return json2, "данные очищены" end
+    if type(cleaned) == "table" and type(cleaned.Actions) == "table" then
+        local keep = {}
+        for _, a in ipairs(cleaned.Actions) do
+            if type(a) == "table" and a.Kind ~= "Remote" then keep[#keep + 1] = a end
+        end
+        cleaned.Actions = keep
+        local ok3, json3 = pcall(function() return HttpService:JSONEncode(cleaned) end)
+        if ok3 then return json3, "без Remote-действий (их не удалось закодировать)" end
+    end
+    return nil, firstErr
+end
+
+-- возвращает true/false, сообщение
+local function saveMacro(name, data)
+    if not FS_OK then return false, "executor без writefile" end
+    local json, note = encodeSafe(data)
+    if not json then return false, "JSON: " .. tostring(note) end
+
     local path = macroPath(name)
     -- .bak = предыдущая версия файла (если была), иначе копия текущей
     local bak = json
-    if isfile(path) then
+    local okExists, exists = pcall(isfile, path)
+    if okExists and exists then
         local okr, old = pcall(readfile, path)
         if okr and old and #old > 50 then bak = old end
     end
     pcall(writefile, macroBak(name), bak)
-    return (pcall(writefile, path, json))
+
+    local okw, err = pcall(writefile, path, json)
+    if okw then return true, note end
+    -- запасной файл, если основной записать не вышло
+    local alt = MACROS_DIR .. "/" .. name .. "_" .. os.time() .. ".json"
+    local oka = pcall(writefile, alt, json)
+    if oka then return true, "основной файл не записался, сохранено как " .. alt end
+    return false, "writefile: " .. tostring(err)
 end
 
 local function loadMacro(name)
@@ -276,7 +343,8 @@ local function createMacro(name)
     name = sanitize(name)
     if name == "" then notify("Macros", "Введи название макроса", 3) return nil end
     if FS_OK and isfile(macroPath(name)) then notify("Macros", "«" .. name .. "» уже существует", 3) return nil end
-    if not saveMacro(name, newMacroData(name)) then notify("Macros", "Не удалось создать файл", 3) return nil end
+    local okc, errc = saveMacro(name, newMacroData(name))
+    if not okc then notify("Macros", "Не удалось создать файл: " .. tostring(errc), 5) return nil end
     notify("Macros", "Создан: " .. name, 3)
     return name
 end
@@ -585,10 +653,10 @@ end
 
 -- Плашка «● REC» / «▶ PLAY» — наша собственная, кликабельна как «Стоп» (нужна на телефоне).
 -- Клики по ней не записываются.
-local recGui, recBtn
+local recGui, recBtn, posBtn
 local function hideRecOverlay()
     pcall(function() if recGui then recGui:Destroy() end end)
-    recGui, recBtn = nil, nil
+    recGui, recBtn, posBtn = nil, nil, nil
 end
 
 local function showOverlay(kind)
@@ -600,21 +668,33 @@ local function showOverlay(kind)
         recGui.IgnoreGuiInset = true
         recGui.ResetOnSpawn = false
         recGui.DisplayOrder = 2147483001
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.fromOffset(180, 34)
-        b.AnchorPoint = Vector2.new(1, 0)
-        b.Position = UDim2.new(1, -10, 0, 10)
-        b.BackgroundColor3 = isRec and Color3.fromRGB(170, 25, 25) or Color3.fromRGB(30, 130, 60)
-        b.TextColor3 = Color3.new(1, 1, 1)
-        b.Font = Enum.Font.GothamBold
-        b.TextSize = 15
-        b.Text = isRec and "● REC" or "▶ PLAY"
-        local c = Instance.new("UICorner")
-        c.CornerRadius = UDim.new(0, 8)
-        c.Parent = b
-        b.Parent = recGui
-        recGui.Parent = PlayerGui
+
+        local function mkBtn(w, x, color, text)
+            local b = Instance.new("TextButton")
+            b.Size = UDim2.fromOffset(w, 34)
+            b.AnchorPoint = Vector2.new(1, 0)
+            b.Position = UDim2.new(1, x, 0, 10)
+            b.BackgroundColor3 = color
+            b.TextColor3 = Color3.new(1, 1, 1)
+            b.Font = Enum.Font.GothamBold
+            b.TextSize = 15
+            b.Text = text
+            local c = Instance.new("UICorner")
+            c.CornerRadius = UDim.new(0, 8)
+            c.Parent = b
+            b.Parent = recGui
+            return b
+        end
+
+        local b = mkBtn(180, -10, isRec and Color3.fromRGB(170, 25, 25) or Color3.fromRGB(30, 130, 60), isRec and "● REC" or "▶ PLAY")
         recBtn = b
+        if isRec then
+            -- POS: сохранить текущую позицию персонажа (точка маршрута) — F6 на ПК
+            posBtn = mkBtn(90, -198, Color3.fromRGB(40, 90, 170), "POS")
+            posBtn.Activated:Connect(function() Recorder.addPosition() end)
+        end
+        recGui.Parent = PlayerGui
+
         b.Activated:Connect(function()
             if isRec then
                 if Recorder.active then Recorder.stop(false) end
@@ -636,10 +716,14 @@ local function showOverlay(kind)
     end)
 end
 
-local function overRec(x, y)
-    if not recBtn or not recBtn.Parent then return false end
-    local ap, sz = recBtn.AbsolutePosition, recBtn.AbsoluteSize
+local function overBtn(btn, x, y)
+    if not btn or not btn.Parent then return false end
+    local ap, sz = btn.AbsolutePosition, btn.AbsoluteSize
     return x >= ap.X - 4 and x <= ap.X + sz.X + 4 and y >= ap.Y - 4 and y <= ap.Y + sz.Y + 4
+end
+
+local function overRec(x, y)
+    return overBtn(recBtn, x, y) or overBtn(posBtn, x, y)
 end
 
 -- клик по нашей плашке или по открытому окну Rayfield
@@ -718,7 +802,10 @@ local function ser(v, depth)
     if depth > 6 then return { t = "nil" } end
     local ty = typeof(v)
     if ty == "nil" then return { t = "nil" }
-    elseif ty == "boolean" or ty == "string" then return v
+    elseif ty == "boolean" then return v
+    elseif ty == "string" then
+        if utf8.len(v) == nil then return { t = "bin", v = (v:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) } end
+        return v
     elseif ty == "number" then
         if v ~= v or v == math.huge or v == -math.huge then return { t = "num", v = tostring(v) } end
         return v
@@ -755,6 +842,7 @@ local function deser(v)
     local t = v.t
     if t == "nil" or t == "unsup" then return nil
     elseif t == "num" then return tonumber(v.v)
+    elseif t == "bin" then return (tostring(v.v):gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end))
     elseif t == "v3" then return Vector3.new(v.v[1], v.v[2], v.v[3])
     elseif t == "v2" then return Vector2.new(v.v[1], v.v[2])
     elseif t == "cf" then return CFrame.new(unpack(v.v))
@@ -852,11 +940,18 @@ function Recorder.start()
     showOverlay("REC")
     hookRecorderSources()
 
+    Recorder.posCount, Recorder.startPos = 0, nil
+    -- стартовая позиция, заданная вручную кнопкой POSITION, имеет приоритет
+    local prev = loadMacro(name)
+    Recorder.manualStart = (prev and prev.StartPositionManual and type(prev.StartPosition) == "table") and prev.StartPosition or nil
+
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if hrp then
         Recorder.lastMove = comps12(hrp.CFrame)
+        Recorder.startPos = Recorder.lastMove
         addAction({ Kind = "Move", CFrame = Recorder.lastMove }, true)
+        addAction({ Kind = "Position", Name = "Start", CFrame = Recorder.startPos })
     end
     local cam = workspace.CurrentCamera
     if cam then
@@ -892,7 +987,7 @@ function Recorder.stop(byUi, sync)
         local ok, err = pcall(Recorder.finish, byUi)
         if not ok then
             warn("[BHL] save error:", err)
-            notify("Запись", "Ошибка сохранения!", 4)
+            notify("Запись", "Ошибка сохранения: " .. tostring(err):sub(1, 140), 8)
         end
         Recorder.saving = false
         Recorder.busyUntil = os.clock() + 1
@@ -928,19 +1023,23 @@ function Recorder.finish(byUi)
     local md = ReplicatedStorage:FindFirstChild("MatchData")
     local mapId = md and md:FindFirstChild("MapId")
     data.Map = mapId and mapId.Value or nil
+    data.StartPosition = Recorder.manualStart or Recorder.startPos
+    data.StartPositionManual = (Recorder.manualStart ~= nil) and true or nil
     data.Snapshot = Recorder.snapshot
     data.Stats = stats
     data.Duration = endT
     data.ActionCount = #actions
     data.Actions = actions
 
-    local ok = saveMacro(Recorder.name, data)
+    local ok, saveNote = saveMacro(Recorder.name, data)
     if ok then
         notify("Запись", ("■ Сохранено «%s»: %d действий, %.0f сек\nКликов нажато: %d (мимо меню: %d, тач без кнопки: %d)"):format(Recorder.name, #actions, endT, Recorder.seen, Recorder.skipped.ui, Recorder.skipped.touch), 5)
+        if saveNote then notify("Запись", "Примечание: " .. tostring(saveNote), 5) end
     else
-        notify("Запись", "Ошибка сохранения!", 4)
+        warn("[BHL] save failed:", saveNote)
+        notify("Запись", "Ошибка сохранения: " .. tostring(saveNote):sub(1, 140), 8)
     end
-    setStatus(("Сохранено: %s (%d действий)"):format(Recorder.name, #actions))
+    setStatus(ok and ("Сохранено: %s (%d действий)"):format(Recorder.name, #actions) or "Ошибка сохранения")
     Recorder.actions = {}
 end
 
@@ -965,6 +1064,42 @@ track(RunService.Heartbeat:Connect(function()
         end
     end
 end))
+
+-- POSITION: при записи — точка маршрута (персонаж придёт сюда при повторе);
+-- вне записи — задаёт СТАРТОВУЮ позицию выбранного макроса (персонаж встанет сюда перед запуском)
+function Recorder.addPosition()
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then notify("Position", "Персонаж не найден", 3) return end
+    local c = comps12(hrp.CFrame)
+
+    if Recorder.active then
+        Recorder.posCount = (Recorder.posCount or 0) + 1
+        addAction({ Kind = "Position", Name = "P" .. Recorder.posCount, CFrame = c })
+        notify("Position", ("Сохранена точка P%d (%.0f, %.0f, %.0f)"):format(Recorder.posCount, c[1], c[2], c[3]), 2)
+        return
+    end
+
+    if Recorder.saving or Replay.playing then return end
+    local name = pcfg.selectedMacro
+    if not name or name == "" or name == NO_MACRO then
+        notify("Position", "Сначала создай и выбери макрос", 3) return
+    end
+    task.spawn(function()
+        local macro = loadMacro(name) or newMacroData(name)
+        macro.StartPosition = c
+        macro.StartPositionManual = true
+        local md = ReplicatedStorage:FindFirstChild("MatchData")
+        local mapId = md and md:FindFirstChild("MapId")
+        if mapId then macro.Map = macro.Map or mapId.Value end
+        local ok, err = saveMacro(name, macro)
+        if ok then
+            notify("Position", ("Стартовая позиция «%s» сохранена (%.0f, %.0f, %.0f)"):format(name, c[1], c[2], c[3]), 4)
+        else
+            notify("Position", "Не удалось сохранить: " .. tostring(err), 6)
+        end
+    end)
+end
 
 local function buttonIndex(ut)
     if ut == Enum.UserInputType.MouseButton1 or ut == Enum.UserInputType.Touch then return 1 end
@@ -1010,7 +1145,7 @@ local function onInput(input, down, gp)
     if ut == Enum.UserInputType.Keyboard then
         if input.KeyCode == Enum.KeyCode.Unknown then return end
         local kn = input.KeyCode.Name
-        if pcMode() and (kn == "F8" or kn == "F5") then return end
+        if pcMode() and (kn == "F8" or kn == "F5" or kn == "F6") then return end
         if UIS:GetFocusedTextBox() then return end
         if down then
             local a = addAction({ Kind = "Key", Key = kn, Hold = 0 })
@@ -1238,7 +1373,7 @@ local function buildTimeline(actions, remoteMode)
     end
     for _, a in ipairs(actions) do
         local k, t = a.Kind, (a.Time or 0)
-        if k == "Move" or k == "Camera" then
+        if k == "Move" or k == "Camera" or k == "Position" then
             push(t, k, a)
         elseif k == "Remote" then
             if remoteMode then push(t, "Remote", a) end
@@ -1329,7 +1464,13 @@ end
 
 local function runEntry(e)
     local a, f = e.a, e.f
-    if f == "Move" then
+    if f == "Position" then
+        if Replay.noMove or not a.CFrame then return end
+        local cf = CFrame.new(unpack(a.CFrame))
+        if cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
+        Replay.moveCF, Replay.moved = cf, true
+        snapTo(cf) -- точка маршрута: встаём ровно сюда
+    elseif f == "Move" then
         if Replay.noMove or not a.CFrame then return end
         local cf = CFrame.new(unpack(a.CFrame))
         -- не отправляем в пустоту / под карту
@@ -1443,6 +1584,15 @@ function Replay.start(name)
         if not remoteMode then autoCalibrate() end
         if not Replay.playing or Replay.token ~= myToken or not State.Alive then return end
 
+        -- стартовая позиция макроса: встаём туда сразу
+        if macro.StartPosition and not Replay.noMove then
+            local okc, cf = pcall(function() return CFrame.new(unpack(macro.StartPosition)) end)
+            if okc and cf.Position.Y >= workspace.FallenPartsDestroyHeight + 30 then
+                snapTo(cf)
+                Replay.moveCF, Replay.moved = cf, true
+            end
+        end
+
         -- камера держится принудительно (игровой скрипт камеры не сможет её сдвинуть)
         pcall(function() RunService:UnbindFromRenderStep("BHL_Cam") end)
         Replay.camTarget = nil
@@ -1493,6 +1643,9 @@ track(UIS.InputBegan:Connect(function(input, gp)
             return
         elseif kn == "F5" then
             if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
+            return
+        elseif kn == "F6" then
+            Recorder.addPosition()
             return
         end
     end
@@ -1769,6 +1922,10 @@ task.spawn(function()
             if Recorder.active then notify("Macros", "Идёт запись", 3) return end
             if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
         end,
+    })
+    MacrosTab:CreateButton({
+        Name = "Position (F6) — старт. позиция / точка",
+        Callback = function() Recorder.addPosition() end,
     })
     MacrosTab:CreateDropdown({
         Name = "Click Mode (Roblox / Signal / Human / Remote)",
