@@ -97,6 +97,7 @@ local cfg = mergeDefaults(readJson(SETTINGS_FILE, {}), {
     clickOffsetY = 0,
     recordRemote = true,  -- писать вызовы сервера (Remote) при записи
     showMarkers  = true,  -- точки кликов на экране (зелёная = запись, красная = повтор)
+    waitMoney    = true,  -- не жать «поставить/прокачать», пока не хватает денег на эту покупку
 })
 local pcfg = mergeDefaults(readJson(PLAYER_FILE, {}), {
     selectedMacro = "",
@@ -1803,16 +1804,49 @@ function Replay.start(name)
 
         local i, lastStatus = 1, 0
         local startClock = os.clock()
-        Replay.conn = RunService.Heartbeat:Connect(function()
+        local blockedSince
+
+        -- покупка (Place / Upgrade) не имеет смысла, если денег не хватает: клик просто не пройдёт
+        -- (юнит остаётся красным «призраком»). Ждём деньги, но не дольше 2 минут на одно действие.
+        local function unaffordable(a)
+            if not cfg.waitMoney or a._noWait then return false end
+            if a.Kind ~= "Place" and a.Kind ~= "Upgrade" then return false end
+            if type(a.Cost) ~= "number" or a.Cost <= 0 then return false end
+            local m = getMoney()
+            return m ~= nil and m < a.Cost, m
+        end
+
+        Replay.conn = RunService.Heartbeat:Connect(function(dt)
             if not Replay.playing or Replay.token ~= myToken then return end
             local now = os.clock() - startClock
             followMove()
             local e = tl[i]
+            local blocked, needA, haveM = false, nil, nil
             while e and e.t <= now do
+                if e.f == "ClickMove" then
+                    local bad, m = unaffordable(e.a)
+                    if bad then blocked, needA, haveM = true, e.a, m break end
+                end
                 local ok, err = pcall(runEntry, e)
                 if not ok then warn("[BHL] action error:", err) end
                 i = i + 1
                 e = tl[i]
+            end
+            if blocked then
+                blockedSince = blockedSince or os.clock()
+                if os.clock() - blockedSince > 120 then
+                    needA._noWait = true -- ждали слишком долго — жмём как есть
+                    blockedSince = nil
+                else
+                    startClock = startClock + dt -- время макроса стоит, пока не хватает денег
+                    if os.clock() - lastStatus > 0.5 then
+                        lastStatus = os.clock()
+                        setStatus(("⏳ жду деньги: нужно $%d, есть $%d"):format(needA.Cost, haveM or 0))
+                    end
+                    return
+                end
+            else
+                blockedSince = nil
             end
             if not e then
                 Replay.stop(true)
@@ -2168,6 +2202,10 @@ task.spawn(function()
     SettingsTab:CreateToggle({
         Name = "Record Remotes (вызовы сервера)", CurrentValue = cfg.recordRemote,
         Callback = function(v) cfg.recordRemote = v saveAll() end,
+    })
+    SettingsTab:CreateToggle({
+        Name = "Wait for money (Place / Upgrade)", CurrentValue = cfg.waitMoney,
+        Callback = function(v) cfg.waitMoney = v saveAll() end,
     })
     SettingsTab:CreateToggle({
         Name = "Click markers (точки кликов)", CurrentValue = cfg.showMarkers,
