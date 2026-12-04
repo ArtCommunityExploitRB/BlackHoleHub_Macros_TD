@@ -14,7 +14,7 @@
     Для Auto Execute: SELF_URL (raw-ссылка на этот файл) ИЛИ файл MacrosBHL_LTTD/BlackHoleHub_LTTD.lua
 ]]
 
-local SELF_URL = "https://raw.githubusercontent.com/ArtCommunityExploitRB/BlackHoleHub_Macros_TD/refs/heads/main/BlackHoleHub_Macros_TD.lua))()"
+local SELF_URL = "https://raw.githubusercontent.com/ArtCommunityExploitRB/BlackHoleHub_Macros_TD/refs/heads/main/BlackHoleHub_Macros_TD.lua"
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -578,7 +578,7 @@ end
 -- Запись
 ---------------------------------------------------------------------
 local Recorder = {
-    active = false, starting = false, t0 = 0, actions = {},
+    active = false, armed = false, starting = false, t0 = 0, actions = {},
     pendClick = {}, pendKey = {}, unitKey = {}, nextKey = 0,
     selectedKey = nil, lastWorld = nil, lastWorldClock = 0,
     lastMove = nil, lastCam = nil, lastFov = nil,
@@ -669,11 +669,11 @@ local function showOverlay(kind)
         recGui.ResetOnSpawn = false
         recGui.DisplayOrder = 2147483001
 
-        local function mkBtn(w, x, color, text)
+        local function mkBtn(w, x, y, color, text)
             local b = Instance.new("TextButton")
             b.Size = UDim2.fromOffset(w, 34)
             b.AnchorPoint = Vector2.new(1, 0)
-            b.Position = UDim2.new(1, x, 0, 10)
+            b.Position = UDim2.new(1, x, 0, y)
             b.BackgroundColor3 = color
             b.TextColor3 = Color3.new(1, 1, 1)
             b.Font = Enum.Font.GothamBold
@@ -686,18 +686,18 @@ local function showOverlay(kind)
             return b
         end
 
-        local b = mkBtn(180, -10, isRec and Color3.fromRGB(170, 25, 25) or Color3.fromRGB(30, 130, 60), isRec and "● REC" or "▶ PLAY")
+        local b = mkBtn(210, -10, 10, isRec and Color3.fromRGB(170, 25, 25) or Color3.fromRGB(30, 130, 60), isRec and "● REC" or "▶ PLAY")
         recBtn = b
         if isRec then
             -- POS: сохранить текущую позицию персонажа (точка маршрута) — F6 на ПК
-            posBtn = mkBtn(90, -198, Color3.fromRGB(40, 90, 170), "POS")
+            posBtn = mkBtn(210, -10, 50, Color3.fromRGB(40, 90, 170), pcMode() and "POSITION (F6)" or "POSITION")
             posBtn.Activated:Connect(function() Recorder.addPosition() end)
         end
         recGui.Parent = PlayerGui
 
         b.Activated:Connect(function()
             if isRec then
-                if Recorder.active then Recorder.stop(false) end
+                if Recorder.active or Recorder.armed then Recorder.stop(false) end
             else
                 if Replay.playing then Replay.stop() end
             end
@@ -705,12 +705,16 @@ local function showOverlay(kind)
         local t0 = os.clock()
         task.spawn(function()
             while recBtn == b do
-                local alive = isRec and Recorder.active or ((not isRec) and Replay.playing)
+                local alive = (isRec and (Recorder.active or Recorder.armed)) or ((not isRec) and Replay.playing)
                 if not alive then break end
-                local sec = math.floor(os.clock() - t0)
-                local key = pcMode() and (isRec and "F8" or "F5") or "STOP"
-                b.Text = ("%s %d:%02d  [%s]"):format(isRec and "● REC" or "▶ PLAY", sec // 60, sec % 60, key)
-                task.wait(0.5)
+                if isRec and Recorder.armed then
+                    b.Text = "● REC · жду POSITION"
+                else
+                    local sec = math.floor(os.clock() - (isRec and Recorder.t0 or t0))
+                    local key = pcMode() and (isRec and "F8" or "F5") or "STOP"
+                    b.Text = ("%s %d:%02d  [%s]"):format(isRec and "● REC" or "▶ PLAY", sec // 60, sec % 60, key)
+                end
+                task.wait(0.4)
             end
         end)
     end)
@@ -914,8 +918,12 @@ local function installHook()
     return ok
 end
 
+-- Запись в два шага:
+--   1) F8 / кнопка Record — запись «взведена»: Rayfield прячется, появляются REC и синяя POSITION.
+--      Позиция персонажа НЕ записывается.
+--   2) F6 / POSITION в точке спавна — это стартовая позиция макроса, с этого момента идёт запись.
 function Recorder.start()
-    if Recorder.active or Recorder.starting then return end
+    if Recorder.active or Recorder.armed or Recorder.starting then return end
     if Recorder.saving then notify("Запись", "Подожди, идёт сохранение…", 2) return end
     if os.clock() < (Recorder.busyUntil or 0) then return end
     if Replay.playing then notify("Запись", "Сначала останови макрос", 3) return end
@@ -925,47 +933,60 @@ function Recorder.start()
     end
     if not FS_OK then notify("Запись", "Executor без writefile", 4) return end
 
+    Recorder.armed = true
+    Recorder.name = name
+    -- окно Rayfield скрываем, чтобы клики по нему не попали в макрос
+    hideRayfield()
+    showOverlay("REC")
+    notify("Запись", "Встань на месте спавна и нажми POSITION" .. (pcMode() and " (F6)" or "") .. " — запись начнётся с этого момента", 6)
+    setStatus("● Жду POSITION")
+end
+
+function Recorder.begin()
+    if not Recorder.armed or Recorder.active then return end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then notify("Запись", "Персонаж не найден", 3) return end
+    Recorder.armed = false
+
     Recorder.actions, Recorder.pendClick, Recorder.pendKey = {}, {}, {}
     Recorder.unitKey, Recorder.nextKey, Recorder.selectedKey = {}, 0, nil
     Recorder.lastWorld, Recorder.lastMove, Recorder.lastCam, Recorder.lastFov = nil, nil, nil, nil
     Recorder.lastMouseT, Recorder.lastMouseX, Recorder.lastMouseY = -1, -100, -100
     Recorder.conns = {}
     Recorder.seen, Recorder.skipped = 0, { ui = 0, touch = 0, err = 0 }
+    Recorder.posCount, Recorder.startPos, Recorder.manualStart = 0, nil, nil
     if cfg.recordRemote then pcall(installHook) end
     Recorder.t0 = os.clock()
-    Recorder.name = name
     Recorder.active = true
-    -- окно Rayfield скрываем на время записи, чтобы клики по нему не попали в макрос
-    hideRayfield()
-    showOverlay("REC")
     hookRecorderSources()
 
-    Recorder.posCount, Recorder.startPos = 0, nil
-    -- стартовая позиция, заданная вручную кнопкой POSITION, имеет приоритет
-    local prev = loadMacro(name)
-    Recorder.manualStart = (prev and prev.StartPositionManual and type(prev.StartPosition) == "table") and prev.StartPosition or nil
-
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if hrp then
-        Recorder.lastMove = comps12(hrp.CFrame)
-        Recorder.startPos = Recorder.lastMove
-        addAction({ Kind = "Move", CFrame = Recorder.lastMove }, true)
-        addAction({ Kind = "Position", Name = "Start", CFrame = Recorder.startPos })
-    end
+    -- первая позиция = то, что ты задал кнопкой POSITION (спавн), дальше запишется всё остальное
+    Recorder.lastMove = comps12(hrp.CFrame)
+    Recorder.startPos = Recorder.lastMove
+    addAction({ Kind = "Move", CFrame = Recorder.lastMove }, true)
+    addAction({ Kind = "Position", Name = "Start", CFrame = Recorder.startPos })
     local cam = workspace.CurrentCamera
     if cam then
         Recorder.lastCam, Recorder.lastFov = comps12(cam.CFrame), r3(cam.FieldOfView)
         addAction({ Kind = "Camera", CFrame = Recorder.lastCam, Fov = Recorder.lastFov }, true)
     end
-    notify("Запись", "● ИДЁТ ЗАПИСЬ «" .. name .. "»", 3)
-    setStatus("● Запись: " .. name)
+    notify("Запись", ("● ИДЁТ ЗАПИСЬ «%s» — старт (%.0f, %.0f, %.0f)"):format(Recorder.name, Recorder.startPos[1], Recorder.startPos[2], Recorder.startPos[3]), 4)
+    setStatus("● Запись: " .. Recorder.name)
 end
 
 -- Стоп: запись выключается СРАЗУ, а тяжёлое сохранение идёт в фоне.
 -- Пока идёт сохранение (и ещё пару секунд после) новая запись не стартует —
 -- раньше повторное нажатие F8 во время «зависания» запускало запись заново.
 function Recorder.stop(byUi, sync)
+    if Recorder.armed and not Recorder.active then
+        Recorder.armed = false
+        hideRecOverlay()
+        restoreRayfield()
+        notify("Запись", "Запись отменена (позиция не была задана)", 3)
+        setStatus("Отменено")
+        return
+    end
     if not Recorder.active then return end
     Recorder.active = false
     Recorder.saving = true
@@ -1024,7 +1045,7 @@ function Recorder.finish(byUi)
     local mapId = md and md:FindFirstChild("MapId")
     data.Map = mapId and mapId.Value or nil
     data.StartPosition = Recorder.manualStart or Recorder.startPos
-    data.StartPositionManual = (Recorder.manualStart ~= nil) and true or nil
+    data.StartPositionManual = true -- стартовая позиция задана вручную кнопкой POSITION
     data.Snapshot = Recorder.snapshot
     data.Stats = stats
     data.Duration = endT
@@ -1068,6 +1089,7 @@ end))
 -- POSITION: при записи — точка маршрута (персонаж придёт сюда при повторе);
 -- вне записи — задаёт СТАРТОВУЮ позицию выбранного макроса (персонаж встанет сюда перед запуском)
 function Recorder.addPosition()
+    if Recorder.armed then Recorder.begin() return end
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then notify("Position", "Персонаж не найден", 3) return end
@@ -1529,7 +1551,7 @@ end
 
 function Replay.start(name)
     if Replay.playing then Replay.stop(true) end
-    if Recorder.active then notify("Macros", "Идёт запись", 3) return end
+    if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
     local macro = loadMacro(name)
     if not macro or type(macro.Actions) ~= "table" or #macro.Actions == 0 then
         notify("Macros", "Макрос пуст или в старом формате — запиши заново", 4) return
@@ -1639,7 +1661,7 @@ track(UIS.InputBegan:Connect(function(input, gp)
     if pcMode() and input.UserInputType == Enum.UserInputType.Keyboard and not UIS:GetFocusedTextBox() then
         local kn = input.KeyCode.Name
         if kn == "F8" then
-            if Recorder.active then Recorder.stop(false) else task.spawn(Recorder.start) end
+            if Recorder.active or Recorder.armed then Recorder.stop(false) else task.spawn(Recorder.start) end
             return
         elseif kn == "F5" then
             if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
@@ -1724,7 +1746,7 @@ local function queueSelf(showNotify)
 end
 
 track(LocalPlayer.OnTeleport:Connect(function()
-    if Recorder.active then Recorder.stop(false, true) end -- запись не теряется при телепорте
+    if Recorder.active or Recorder.armed then Recorder.stop(false, true) end -- запись не теряется при телепорте
     if cfg.autoExecute then queueSelf(false) end
 end))
 if cfg.autoExecute then task.defer(queueSelf, false) end
@@ -1740,7 +1762,7 @@ local function tryAutoPlay(reason)
     if not State.Alive or not IN_GAME or not pcfg.autoPlay then return end
     local name = pcfg.selectedMacro
     if not name or name == "" or name == NO_MACRO then return end
-    if Recorder.active or Recorder.saving then return end
+    if Recorder.active or Recorder.armed or Recorder.saving then return end
     if os.clock() - lastAutoStart < 15 then return end
     if Replay.playing then
         if reason ~= "new match" then return end
@@ -1783,7 +1805,7 @@ end
 ---------------------------------------------------------------------
 function State.Cleanup()
     State.Alive = false
-    Recorder.active = false
+    Recorder.active, Recorder.armed = false, false
     pcall(function() Replay.stop(true) end)
     for _, c in ipairs(State.Conns) do pcall(function() c:Disconnect() end) end
     pcall(function() if Rayfield then Rayfield:Destroy() end end)
@@ -1912,14 +1934,14 @@ task.spawn(function()
         Name = "Record",
         Callback = function()
             if not buttonsAllowed() then return end
-            if Recorder.active then Recorder.stop(false) else task.spawn(Recorder.start) end
+            if Recorder.active or Recorder.armed then Recorder.stop(false) else task.spawn(Recorder.start) end
         end,
     })
     MacrosTab:CreateButton({
         Name = "Play",
         Callback = function()
             if not buttonsAllowed() then return end
-            if Recorder.active then notify("Macros", "Идёт запись", 3) return end
+            if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
             if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
         end,
     })
