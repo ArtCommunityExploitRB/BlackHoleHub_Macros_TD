@@ -99,6 +99,11 @@ local cfg = mergeDefaults(readJson(SETTINGS_FILE, {}), {
     showMarkers  = true,  -- точки кликов на экране (зелёная = запись, красная = повтор)
     waitMoney    = true,  -- не жать «поставить/прокачать», пока не хватает денег на эту покупку
 })
+-- В интерфейсе доступны два режима воспроизведения:
+-- Roblox = VirtualInputManager (ввод внутри клиента Roblox)
+-- Human  = симуляция физического ввода мыши/клавиатуры средствами executor.
+if cfg.clickMode ~= "Human" then cfg.clickMode = "Roblox" end
+
 local pcfg = mergeDefaults(readJson(PLAYER_FILE, {}), {
     selectedMacro = "",
     autoPlay      = false,
@@ -2096,16 +2101,23 @@ task.spawn(function()
         end
         if MacroDropdown then
             pcall(function() MacroDropdown:Refresh(values) end)
-            pcall(function() MacroDropdown:Set({ pcfg.selectedMacro ~= "" and pcfg.selectedMacro or NO_MACRO }) end)
+            pcall(function()
+                MacroDropdown:Set({ pcfg.selectedMacro ~= "" and pcfg.selectedMacro or NO_MACRO })
+            end)
         end
         saveAll()
     end
 
+    -- Вкладка Macros содержит только пять требуемых элементов.
     MacrosTab:CreateInput({
-        Name = "Macros Name", PlaceholderText = "Название макроса",
+        Name = "Macros Name",
+        PlaceholderText = "Название макроса",
         RemoveTextAfterFocusLost = false,
-        Callback = function(txt) newMacroName = txt end,
+        Callback = function(txt)
+            newMacroName = txt
+        end,
     })
+
     MacrosTab:CreateButton({
         Name = "Create",
         Callback = function()
@@ -2121,101 +2133,106 @@ task.spawn(function()
             pcfg.selectedMacro = (values[1] ~= NO_MACRO) and values[1] or ""
         end
         MacroDropdown = MacrosTab:CreateDropdown({
-            Name = "Select", Options = values,
+            Name = "Select",
+            Options = values,
             CurrentOption = { pcfg.selectedMacro ~= "" and pcfg.selectedMacro or NO_MACRO },
             MultipleOptions = false,
             Callback = function(o)
                 o = optName(o)
-                if o and o ~= NO_MACRO then pcfg.selectedMacro = o saveAll() end
+                if o and o ~= NO_MACRO then
+                    pcfg.selectedMacro = o
+                    saveAll()
+                end
             end,
         })
-    end
-
-    -- ПК: кнопки меню отключены (только F8 / F5), чтобы клик не включал запись. Телефон: кнопки.
-    local function buttonsAllowed()
-        if pcMode() then
-            notify("Macros", "ПК: F8 — запись, F5 — запуск/стоп", 3)
-            return false
-        end
-        return true
     end
 
     MacrosTab:CreateButton({
         Name = "Record",
         Callback = function()
-            if not buttonsAllowed() then return end
-            if Recorder.active or Recorder.armed then Recorder.stop(false) else task.spawn(Recorder.start) end
+            if Recorder.active or Recorder.armed then
+                Recorder.stop(true)
+            else
+                if Replay.playing then
+                    notify("Macros", "Сначала останови воспроизведение", 3)
+                    return
+                end
+                task.spawn(Recorder.start)
+            end
         end,
     })
+
     MacrosTab:CreateButton({
         Name = "Play",
         Callback = function()
-            if not buttonsAllowed() then return end
-            if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
-            if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
+            if Recorder.active or Recorder.armed or Recorder.saving then
+                notify("Macros", "Сначала останови и дождись сохранения записи", 3)
+                return
+            end
+            if Replay.playing then
+                Replay.stop()
+            else
+                Replay.start(pcfg.selectedMacro)
+            end
         end,
     })
-    MacrosTab:CreateButton({
-        Name = "Position (F6) — сохранить спавн макроса",
-        Callback = function() Recorder.addPosition() end,
-    })
-    MacrosTab:CreateDropdown({
-        Name = "Click Mode (Roblox / Signal / Human / Remote)",
-        Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { cfg.clickMode },
-        MultipleOptions = false,
-        Callback = function(o)
-            local m = optName(o)
-            if m == "Signal" and not firesignal then
-                cfg.clickMode = "Roblox"
-                notify("Click", "Signal недоступен (нет firesignal) — Roblox", 4)
-            elseif m == "Human" and not (HUMAN_OK and pcMode()) then
-                cfg.clickMode = "Roblox"
-                notify("Click", "Human недоступен (нужен ПК и mousemoveabs) — Roblox", 4)
-            else
-                cfg.clickMode = m
-                if m == "Human" then notify("Click", "Human: Roblox в полноэкранном режиме (F11)", 4) end
-                if m == "Signal" then notify("Click", "Signal: кнопки интерфейса нажимаются событиями, без координат", 4) end
-                if m == "Remote" then notify("Click", "Remote: повтор вызовов сервера (макрос должен быть записан с Record Remotes)", 5) end
-            end
+
+    statusLabel = MacrosTab:CreateLabel(
+        pcMode() and "ПК: F8 — запись | F5 — воспроизведение | F6 — сохранить спавн"
+        or "Телефон: Record / Play | POSITION — на плашке записи"
+    )
+
+    ---------------------------------------------- Settings
+    SettingsTab:CreateToggle({
+        Name = "Anti AFK",
+        CurrentValue = cfg.antiAfk,
+        Callback = function(v)
+            cfg.antiAfk = v
             saveAll()
         end,
     })
-    MacrosTab:CreateToggle({
-        Name = "Auto Execute", CurrentValue = cfg.autoExecute,
+
+    SettingsTab:CreateToggle({
+        Name = "Auto Execute",
+        CurrentValue = cfg.autoExecute,
         Callback = function(v)
             cfg.autoExecute = v
             saveAll()
             if v then task.delay(0.6, function() queueSelf(true) end) end
         end,
     })
-    MacrosTab:CreateToggle({
-        Name = "AutoPlay every match", CurrentValue = pcfg.autoPlay,
-        Callback = function(v) pcfg.autoPlay = v saveAll() end,
-    })
-    statusLabel = MacrosTab:CreateLabel(pcMode() and "ПК: F8 запись | F5 запуск/стоп" or "Телефон: Record / Play")
 
-    ---------------------------------------------- Settings
     SettingsTab:CreateToggle({
-        Name = "Anti AFK", CurrentValue = cfg.antiAfk,
-        Callback = function(v) cfg.antiAfk = v saveAll() end,
+        Name = "AutoPlay Every Match",
+        CurrentValue = pcfg.autoPlay,
+        Callback = function(v)
+            pcfg.autoPlay = v
+            saveAll()
+        end,
     })
-    SettingsTab:CreateToggle({
-        Name = "Record Remotes (вызовы сервера)", CurrentValue = cfg.recordRemote,
-        Callback = function(v) cfg.recordRemote = v saveAll() end,
+
+    SettingsTab:CreateDropdown({
+        Name = "Playback Input",
+        Options = { "Roblox", "Human" },
+        CurrentOption = { cfg.clickMode },
+        MultipleOptions = false,
+        Callback = function(o)
+            local mode = optName(o)
+            if mode == "Human" and not (HUMAN_OK and pcMode()) then
+                cfg.clickMode = "Roblox"
+                notify("Playback", "Human недоступен в этом executor/на этом устройстве. Выбран Roblox.", 4)
+            else
+                cfg.clickMode = mode
+                notify("Playback", mode == "Human"
+                    and "Используется симуляция физического ввода"
+                    or "Используется VirtualInputManager", 3)
+            end
+            saveAll()
+        end,
     })
-    SettingsTab:CreateToggle({
-        Name = "Wait for money (Place / Upgrade)", CurrentValue = cfg.waitMoney,
-        Callback = function(v) cfg.waitMoney = v saveAll() end,
-    })
-    SettingsTab:CreateToggle({
-        Name = "Click markers (точки кликов)", CurrentValue = cfg.showMarkers,
-        Callback = function(v) cfg.showMarkers = v saveAll() end,
-    })
-    SettingsTab:CreateSlider({
-        Name = "Калибровка Y кликов (px)", Range = { -60, 60 }, Increment = 1, Suffix = " px",
-        CurrentValue = math.clamp(cfg.clickOffsetY or 0, -60, 60),
-        Callback = function(v) cfg.clickOffsetY = math.floor(v) saveAll() end,
-    })
+
+    -- Дополнительные параметры оставлены в файле и сохраняются, но не загромождают UI.
+    -- Их значения по умолчанию безопасны; точки кликов и ожидание денег работают автоматически.
 
     refreshMacros()
     if Replay.playing or Recorder.active then task.defer(hideRayfield) end -- UI создался уже во время записи/запуска
