@@ -1489,18 +1489,16 @@ local function runEntry(e)
         local cf = CFrame.new(unpack(a.CFrame))
         if cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
         Replay.moveCF, Replay.moved = cf, true
-        snapTo(cf) -- точка маршрута: встаём ровно сюда
+        snapTo(cf) -- телепорт в записанную позицию ровно в её секунду по макросу
+        print(("[BHL] Position «%s» на %.2f с → телепорт (%.0f, %.0f, %.0f)"):format(tostring(a.Name), a.Time or 0, cf.Position.X, cf.Position.Y, cf.Position.Z))
     elseif f == "Move" then
         if Replay.noMove or not a.CFrame then return end
         local cf = CFrame.new(unpack(a.CFrame))
         -- не отправляем в пустоту / под карту
         if cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
+        -- путь движения: персонаж идёт за ним (followMove). Телепортов отсюда нет —
+        -- телепорты делают только Position-точки в свою секунду.
         Replay.moveCF = cf
-        -- самый первый шаг = позиция, где ты стоял в начале записи: встаём туда сразу
-        if not Replay.moved then
-            Replay.moved = true
-            snapTo(cf)
-        end
     elseif f == "Camera" then
         local cam = workspace.CurrentCamera
         if cam and a.CFrame then
