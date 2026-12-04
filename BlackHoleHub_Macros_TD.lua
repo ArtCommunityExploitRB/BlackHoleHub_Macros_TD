@@ -93,17 +93,12 @@ local NO_MACRO = "(нет макросов)"
 local cfg = mergeDefaults(readJson(SETTINGS_FILE, {}), {
     antiAfk      = true,
     autoExecute  = false,
-    clickMode    = "Roblox", -- "Roblox" (внутри игры) | "Human" (реальный курсор ПК)
+    clickMode    = "Roblox", -- обычный ввод Roblox через VirtualInputManager
     clickOffsetY = 0,
-    recordRemote = true,  -- писать вызовы сервера (Remote) при записи
+    recordRemote = false, -- Remote-hook выключен по умолчанию: меньше лагов, запись кликов работает отдельно
     showMarkers  = true,  -- точки кликов на экране (зелёная = запись, красная = повтор)
     waitMoney    = true,  -- не жать «поставить/прокачать», пока не хватает денег на эту покупку
 })
--- В интерфейсе доступны два режима воспроизведения:
--- Roblox = VirtualInputManager (ввод внутри клиента Roblox)
--- Human  = симуляция физического ввода мыши/клавиатуры средствами executor.
-if cfg.clickMode ~= "Human" then cfg.clickMode = "Roblox" end
-
 local pcfg = mergeDefaults(readJson(PLAYER_FILE, {}), {
     selectedMacro = "",
     autoPlay      = false,
@@ -515,18 +510,28 @@ local function sendKey(kc, down)
 end
 
 local function sendMouse(button, down, pos)
+    if not pos then return false end
     local hp, hr
     if button == 1 then hp, hr = mouse1press, mouse1release
-    elseif button == 2 then hp, hr = mouse2press, mouse2release end
+    elseif button == 2 then hp, hr = mouse2press, mouse2release
+    elseif button == 3 then hp, hr = mouse3press, mouse3release end
+
     if humanMode() and hp and hr then
-        pcall(mousemoveabs, pos.X, pos.Y)
-        pcall(down and hp or hr)
-    elseif VIM then
-        pcall(function()
-            VIM:SendMouseMoveEvent(pos.X, pos.Y, game)
-            VIM:SendMouseButtonEvent(pos.X, pos.Y, button - 1, down, game, 0)
-        end)
+        local moved = pcall(mousemoveabs, math.floor(pos.X + 0.5), math.floor(pos.Y + 0.5))
+        local clicked = pcall(down and hp or hr)
+        return moved and clicked
     end
+
+    if VIM then
+        local x, y = math.floor(pos.X + 0.5), math.floor(pos.Y + 0.5)
+        local ok = pcall(function()
+            VIM:SendMouseMoveEvent(x, y, game)
+            -- VirtualInputManager: left=0, right=1, middle=2.
+            VIM:SendMouseButtonEvent(x, y, button - 1, down, game, 0)
+        end)
+        return ok
+    end
+    return false
 end
 
 local function sendMove(pos)
@@ -576,24 +581,30 @@ end
 local heldClicks = {}
 
 local function pressDown(a, pos)
-    local useTouch = (not pcMode()) and VIM and a.Button == 1 and not humanMode()
+    if not pos then return false end
+    a._pos = pos
     a._touch = false
+    local useTouch = (not pcMode()) and VIM and a.Button == 1 and not humanMode()
     if useTouch then
-        a._touch = pcall(function() VIM:SendTouchEvent(1, 0, pos.X, pos.Y) end)
+        local ok = pcall(function() VIM:SendTouchEvent(1, 0, pos.X, pos.Y) end)
+        a._touch = ok
     end
-    if not a._touch then sendMouse(a.Button, true, pos) end
+    if not a._touch then sendMouse(a.Button or 1, true, pos) end
     a._down = true
     heldClicks[a] = true
     marker(pos, Color3.fromRGB(255, 50, 50))
+    return true
 end
 
 local function pressUp(a)
-    if not a._down then return end
+    if not a or not a._down then return end
     local pos = a._pos
-    if a._touch then
-        pcall(function() VIM:SendTouchEvent(1, 2, pos.X, pos.Y) end)
-    else
-        sendMouse(a.Button, false, pos)
+    if pos then
+        if a._touch and VIM then
+            pcall(function() VIM:SendTouchEvent(1, 2, pos.X, pos.Y) end)
+        else
+            sendMouse(a.Button or 1, false, pos)
+        end
     end
     a._down = false
     heldClicks[a] = nil
@@ -612,6 +623,7 @@ local Recorder = {
     seen = 0, skipped = { ui = 0, touch = 0, err = 0 },
 }
 local Replay = { playing = false, token = 0, sameView = false, cross = false, cal = Vector2.new(0, 0), moveEnabled = false }
+local sampleClock = 0
 
 local function nowSec() return math.floor((os.clock() - Recorder.t0) * 1000 + 0.5) / 1000 end
 
@@ -1118,6 +1130,7 @@ function Recorder.start()
     if cam then Recorder.lastCam, Recorder.lastFov = comps12(cam.CFrame), r3(cam.FieldOfView) end
 
     Recorder.t0 = os.clock()
+    sampleClock = os.clock()
     Recorder.name = name
     Recorder.active = true
     hideRayfield()
@@ -1227,14 +1240,29 @@ function Recorder.finish(byUi)
     Recorder.actions = {}
 end
 
--- каждый кадр: движение, камера (позиция + FOV)
+-- Экономная запись движения/камеры: не чаще 12.5 раз/сек.
+-- Микродрожание CFrame не превращается в сотни лишних действий и не забивает JSON.
+local function meaningfulCFrameChange(newC, oldC, posEps, rotEps)
+    if not oldC then return true end
+    for i = 1, 3 do
+        if math.abs((newC[i] or 0) - (oldC[i] or 0)) > posEps then return true end
+    end
+    for i = 4, 12 do
+        if math.abs((newC[i] or 0) - (oldC[i] or 0)) > rotEps then return true end
+    end
+    return false
+end
 track(RunService.Heartbeat:Connect(function()
     if not Recorder.active then return end
+    local now = os.clock()
+    if now - sampleClock < 0.08 then return end
+    sampleClock = now
+
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if hrp then
         local c = comps12(hrp.CFrame)
-        if not sameComps(c, Recorder.lastMove) then
+        if meaningfulCFrameChange(c, Recorder.lastMove, 0.035, 0.0025) then
             Recorder.lastMove = c
             addAction({ Kind = "Move", CFrame = c }, true)
         end
@@ -1242,7 +1270,7 @@ track(RunService.Heartbeat:Connect(function()
     local cam = workspace.CurrentCamera
     if cam then
         local c, fov = comps12(cam.CFrame), r3(cam.FieldOfView)
-        if not sameComps(c, Recorder.lastCam) or fov ~= Recorder.lastFov then
+        if meaningfulCFrameChange(c, Recorder.lastCam, 0.02, 0.0018) or math.abs(fov - (Recorder.lastFov or fov)) > 0.15 then
             Recorder.lastCam, Recorder.lastFov = c, fov
             addAction({ Kind = "Camera", CFrame = c, Fov = fov }, true)
         end
@@ -1469,6 +1497,7 @@ function Replay.stop(silent)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if cam and hum then pcall(function() cam.CameraSubject = hum end) end
     Replay.startCF, Replay.moveCF = nil, nil
+    Replay.routeEnabled, Replay.moveEnabled = false, false
     pcall(function() local hm = char and char:FindFirstChildOfClass("Humanoid") if hm and hrp then hm:MoveTo(hrp.Position) end end)
 
     hideRecOverlay()
@@ -1479,8 +1508,11 @@ end
 
 -- Куда кликнуть на ЭТОМ экране
 local function resolveClick(a)
-    -- тот же размер окна: повторяем точку записи
-    if Replay.sameView and a.Rx and a.Ry then return toScreen(a.Rx, a.Ry) end
+    -- Rx/Ry — нормализованные координаты, они надёжнее исходных пикселей
+    -- и одинаково работают при другом разрешении/соотношении сторон.
+    if a.Rx and a.Ry and (not a.Gui or not resolveFrom(PlayerGui, a.Gui)) then
+        return toScreen(a.Rx, a.Ry)
+    end
 
     local off = Vector2.new(0, cfg.clickOffsetY or 0)
 
@@ -1642,7 +1674,7 @@ end
 local lastSnap = 0
 local function followMove()
     local cf = Replay.moveCF
-    if not cf or not Replay.moveEnabled then return end
+    if not cf or not Replay.routeEnabled then return end
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1662,14 +1694,14 @@ end
 local function runEntry(e)
     local a, f = e.a, e.f
     if f == "Position" then
-        if not Replay.moveEnabled then return end
+        if not Replay.routeEnabled then return end
         local cf = cfFrom(a.CFrame)
         if not cf or cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
         Replay.moveCF, Replay.moved = cf, true
         snapTo(cf) -- телепорт в записанную позицию ровно в её секунду по макросу
         print(("[BHL] Position «%s» на %.2f с → телепорт (%.0f, %.0f, %.0f)"):format(tostring(a.Name), a.Time or 0, cf.Position.X, cf.Position.Y, cf.Position.Z))
     elseif f == "Move" then
-        if not Replay.moveEnabled then return end
+        if not Replay.routeEnabled then return end
         local cf = cfFrom(a.CFrame)
         -- не отправляем в пустоту / под карту
         if not cf or cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
@@ -1757,9 +1789,13 @@ function Replay.start(name)
     local mdata = ReplicatedStorage:FindFirstChild("MatchData")
     local mapV = mdata and mdata:FindFirstChild("MapId")
     local curMap = mapV and mapV.Value
-    Replay.noMove = (not IN_GAME) or (macro.Map ~= nil and curMap ~= nil and macro.Map ~= curMap)
+    -- MapId иногда приходит как число, а иногда как строка.
+    -- Сравниваем нормализованные значения, чтобы не отключать маршрут из-за типа.
+    local mapMismatch = macro.Map ~= nil and curMap ~= nil
+        and tostring(macro.Map) ~= tostring(curMap)
+    Replay.noMove = (not IN_GAME) or mapMismatch
     if Replay.noMove then
-        notify("Macros", ("Движение отключено: карта макроса «%s», сейчас «%s»"):format(tostring(macro.Map), tostring(curMap)), 5)
+        notify("Macros", ("Маршрут отключён: карта макроса «%s», сейчас «%s». Сохранённый спавн будет применён отдельно."):format(tostring(macro.Map), tostring(curMap)), 5)
     end
     local ch0 = LocalPlayer.Character
     local hrp0 = ch0 and ch0:FindFirstChild("HumanoidRootPart")
@@ -1767,7 +1803,10 @@ function Replay.start(name)
 
     -- ПОКА СПАВН НЕ СОХРАНЁН В МАКРОСЕ — ПЕРСОНАЖ НИКУДА НЕ ТЕЛЕПОРТИРУЕТСЯ И ПО ПУТИ НЕ ХОДИТ.
     -- Если спавн сохранён: встаёт туда, потом идёт по записи.
-    Replay.moveEnabled = (not Replay.noMove) and (macro.StartPosition ~= nil)
+    -- ВАЖНО: сохранённый F6-спавн не должен зависеть от флага движения по маршруту.
+    -- Даже если карта не совпала/MatchData ещё не прогрузилась, стартовая точка проверяется отдельно.
+    Replay.moveEnabled = (macro.StartPosition ~= nil)
+    Replay.routeEnabled = Replay.moveEnabled and (not Replay.noMove)
     if not macro.StartPosition then
         print("[BHL] В макросе нет сохранённого спавна — персонаж не телепортируется")
     end
@@ -1783,15 +1822,43 @@ function Replay.start(name)
     notify("Macros", ("▶ «%s» — %d действий, %.0f сек (%s)"):format(name, #macro.Actions, tl[#tl].t, remoteMode and "Remote" or "клики"), 3)
 
     task.spawn(function()
-        if not remoteMode then autoCalibrate() end
+        -- Координаты хранятся как доли экрана (Rx/Ry), поэтому отдельное
+        -- перемещение курсора для калибровки не требуется и не должно сдвигать клики.
+        Replay.cal = Vector2.new(0, 0)
         if not Replay.playing or Replay.token ~= myToken or not State.Alive then return end
 
-        -- стартовая позиция макроса: встаём туда сразу
+        -- Стартовая позиция F6: ждём фактическую загрузку персонажа,
+        -- затем ставим HRP в сохранённый CFrame и проверяем результат.
         if macro.StartPosition and Replay.moveEnabled then
-            local cf = cfFrom(macro.StartPosition)
-            if cf and cf.Position.Y >= workspace.FallenPartsDestroyHeight + 30 then
-                snapTo(cf)
-                Replay.moveCF, Replay.moved = cf, true
+            local savedCF = cfFrom(macro.StartPosition)
+            if savedCF and savedCF.Position.Y >= workspace.FallenPartsDestroyHeight + 30 then
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if not hrp then
+                    local newChar = LocalPlayer.CharacterAdded:Wait()
+                    hrp = newChar:WaitForChild("HumanoidRootPart", 8)
+                end
+                if hrp then
+                    for attempt = 1, 3 do
+                        if not Replay.playing or Replay.token ~= myToken then return end
+                        hrp = (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")) or hrp
+                        hrp.CFrame = savedCF
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                        hrp.AssemblyAngularVelocity = Vector3.zero
+                        task.wait(0.18)
+                        if (hrp.Position - savedCF.Position).Magnitude <= 7 then break end
+                    end
+                    Replay.moveCF, Replay.moved = savedCF, true
+                    local delta = (hrp.Position - savedCF.Position).Magnitude
+                    notify("Macros", ("Спавн F6 применён · отклонение %.1f"):format(delta), 3)
+                    if delta > 12 then
+                        warn("[BHL] Saved spawn was overridden by the game/server; distance:", delta)
+                    end
+                else
+                    notify("Macros", "Не найден персонаж для применения F6-спавна", 4)
+                end
+            else
+                notify("Macros", "F6-спавн повреждён или находится вне карты", 4)
             end
         end
 
@@ -2101,23 +2168,16 @@ task.spawn(function()
         end
         if MacroDropdown then
             pcall(function() MacroDropdown:Refresh(values) end)
-            pcall(function()
-                MacroDropdown:Set({ pcfg.selectedMacro ~= "" and pcfg.selectedMacro or NO_MACRO })
-            end)
+            pcall(function() MacroDropdown:Set({ pcfg.selectedMacro ~= "" and pcfg.selectedMacro or NO_MACRO }) end)
         end
         saveAll()
     end
 
-    -- Вкладка Macros содержит только пять требуемых элементов.
     MacrosTab:CreateInput({
-        Name = "Macros Name",
-        PlaceholderText = "Название макроса",
+        Name = "Macros Name", PlaceholderText = "Название макроса",
         RemoveTextAfterFocusLost = false,
-        Callback = function(txt)
-            newMacroName = txt
-        end,
+        Callback = function(txt) newMacroName = txt end,
     })
-
     MacrosTab:CreateButton({
         Name = "Create",
         Callback = function()
@@ -2133,106 +2193,101 @@ task.spawn(function()
             pcfg.selectedMacro = (values[1] ~= NO_MACRO) and values[1] or ""
         end
         MacroDropdown = MacrosTab:CreateDropdown({
-            Name = "Select",
-            Options = values,
+            Name = "Select", Options = values,
             CurrentOption = { pcfg.selectedMacro ~= "" and pcfg.selectedMacro or NO_MACRO },
             MultipleOptions = false,
             Callback = function(o)
                 o = optName(o)
-                if o and o ~= NO_MACRO then
-                    pcfg.selectedMacro = o
-                    saveAll()
-                end
+                if o and o ~= NO_MACRO then pcfg.selectedMacro = o saveAll() end
             end,
         })
+    end
+
+    -- ПК: кнопки меню отключены (только F8 / F5), чтобы клик не включал запись. Телефон: кнопки.
+    local function buttonsAllowed()
+        if pcMode() then
+            notify("Macros", "ПК: F8 — запись, F5 — запуск/стоп", 3)
+            return false
+        end
+        return true
     end
 
     MacrosTab:CreateButton({
         Name = "Record",
         Callback = function()
-            if Recorder.active or Recorder.armed then
-                Recorder.stop(true)
-            else
-                if Replay.playing then
-                    notify("Macros", "Сначала останови воспроизведение", 3)
-                    return
-                end
-                task.spawn(Recorder.start)
-            end
+            if not buttonsAllowed() then return end
+            if Recorder.active or Recorder.armed then Recorder.stop(false) else task.spawn(Recorder.start) end
         end,
     })
-
     MacrosTab:CreateButton({
         Name = "Play",
         Callback = function()
-            if Recorder.active or Recorder.armed or Recorder.saving then
-                notify("Macros", "Сначала останови и дождись сохранения записи", 3)
-                return
-            end
-            if Replay.playing then
-                Replay.stop()
-            else
-                Replay.start(pcfg.selectedMacro)
-            end
+            if not buttonsAllowed() then return end
+            if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
+            if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
         end,
     })
-
-    statusLabel = MacrosTab:CreateLabel(
-        pcMode() and "ПК: F8 — запись | F5 — воспроизведение | F6 — сохранить спавн"
-        or "Телефон: Record / Play | POSITION — на плашке записи"
-    )
-
-    ---------------------------------------------- Settings
-    SettingsTab:CreateToggle({
-        Name = "Anti AFK",
-        CurrentValue = cfg.antiAfk,
-        Callback = function(v)
-            cfg.antiAfk = v
+    MacrosTab:CreateButton({
+        Name = "Position (F6) — сохранить спавн макроса",
+        Callback = function() Recorder.addPosition() end,
+    })
+    MacrosTab:CreateDropdown({
+        Name = "Click Mode (Roblox / Signal / Human / Remote)",
+        Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { cfg.clickMode },
+        MultipleOptions = false,
+        Callback = function(o)
+            local m = optName(o)
+            if m == "Signal" and not firesignal then
+                cfg.clickMode = "Roblox"
+                notify("Click", "Signal недоступен (нет firesignal) — Roblox", 4)
+            elseif m == "Human" and not (HUMAN_OK and pcMode()) then
+                cfg.clickMode = "Roblox"
+                notify("Click", "Human недоступен (нужен ПК и mousemoveabs) — Roblox", 4)
+            else
+                cfg.clickMode = m
+                if m == "Human" then notify("Click", "Human: Roblox в полноэкранном режиме (F11)", 4) end
+                if m == "Signal" then notify("Click", "Signal: кнопки интерфейса нажимаются событиями, без координат", 4) end
+                if m == "Remote" then notify("Click", "Remote: повтор вызовов сервера (макрос должен быть записан с Record Remotes)", 5) end
+            end
             saveAll()
         end,
     })
-
-    SettingsTab:CreateToggle({
-        Name = "Auto Execute",
-        CurrentValue = cfg.autoExecute,
+    MacrosTab:CreateToggle({
+        Name = "Auto Execute", CurrentValue = cfg.autoExecute,
         Callback = function(v)
             cfg.autoExecute = v
             saveAll()
             if v then task.delay(0.6, function() queueSelf(true) end) end
         end,
     })
+    MacrosTab:CreateToggle({
+        Name = "AutoPlay every match", CurrentValue = pcfg.autoPlay,
+        Callback = function(v) pcfg.autoPlay = v saveAll() end,
+    })
+    statusLabel = MacrosTab:CreateLabel(pcMode() and "ПК: F8 запись | F5 запуск/стоп" or "Телефон: Record / Play")
 
+    ---------------------------------------------- Settings
     SettingsTab:CreateToggle({
-        Name = "AutoPlay Every Match",
-        CurrentValue = pcfg.autoPlay,
-        Callback = function(v)
-            pcfg.autoPlay = v
-            saveAll()
-        end,
+        Name = "Anti AFK", CurrentValue = cfg.antiAfk,
+        Callback = function(v) cfg.antiAfk = v saveAll() end,
     })
-
-    SettingsTab:CreateDropdown({
-        Name = "Playback Input",
-        Options = { "Roblox", "Human" },
-        CurrentOption = { cfg.clickMode },
-        MultipleOptions = false,
-        Callback = function(o)
-            local mode = optName(o)
-            if mode == "Human" and not (HUMAN_OK and pcMode()) then
-                cfg.clickMode = "Roblox"
-                notify("Playback", "Human недоступен в этом executor/на этом устройстве. Выбран Roblox.", 4)
-            else
-                cfg.clickMode = mode
-                notify("Playback", mode == "Human"
-                    and "Используется симуляция физического ввода"
-                    or "Используется VirtualInputManager", 3)
-            end
-            saveAll()
-        end,
+    SettingsTab:CreateToggle({
+        Name = "Record Remotes (вызовы сервера)", CurrentValue = cfg.recordRemote,
+        Callback = function(v) cfg.recordRemote = v saveAll() end,
     })
-
-    -- Дополнительные параметры оставлены в файле и сохраняются, но не загромождают UI.
-    -- Их значения по умолчанию безопасны; точки кликов и ожидание денег работают автоматически.
+    SettingsTab:CreateToggle({
+        Name = "Wait for money (Place / Upgrade)", CurrentValue = cfg.waitMoney,
+        Callback = function(v) cfg.waitMoney = v saveAll() end,
+    })
+    SettingsTab:CreateToggle({
+        Name = "Click markers (точки кликов)", CurrentValue = cfg.showMarkers,
+        Callback = function(v) cfg.showMarkers = v saveAll() end,
+    })
+    SettingsTab:CreateSlider({
+        Name = "Калибровка Y кликов (px)", Range = { -60, 60 }, Increment = 1, Suffix = " px",
+        CurrentValue = math.clamp(cfg.clickOffsetY or 0, -60, 60),
+        Callback = function(v) cfg.clickOffsetY = math.floor(v) saveAll() end,
+    })
 
     refreshMacros()
     if Replay.playing or Recorder.active then task.defer(hideRayfield) end -- UI создался уже во время записи/запуска
