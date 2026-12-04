@@ -918,12 +918,12 @@ local function installHook()
     return ok
 end
 
--- Запись в два шага:
---   1) F8 / кнопка Record — запись «взведена»: Rayfield прячется, появляются REC и синяя POSITION.
---      Позиция персонажа НЕ записывается.
---   2) F6 / POSITION в точке спавна — это стартовая позиция макроса, с этого момента идёт запись.
+-- F8 / Record: запись идёт СРАЗУ — клики, клавиши, камера, всё остальное.
+-- Где ты стоишь при старте НЕ записывается. Позиция спавна сохраняется только когда
+-- нажмёшь POSITION (F6 на ПК / синяя кнопка под REC): первое нажатие = спавн (стартовая
+-- позиция макроса), следующие = точки маршрута.
 function Recorder.start()
-    if Recorder.active or Recorder.armed or Recorder.starting then return end
+    if Recorder.active or Recorder.starting then return end
     if Recorder.saving then notify("Запись", "Подожди, идёт сохранение…", 2) return end
     if os.clock() < (Recorder.busyUntil or 0) then return end
     if Replay.playing then notify("Запись", "Сначала останови макрос", 3) return end
@@ -933,46 +933,38 @@ function Recorder.start()
     end
     if not FS_OK then notify("Запись", "Executor без writefile", 4) return end
 
-    Recorder.armed = true
-    Recorder.name = name
-    -- окно Rayfield скрываем, чтобы клики по нему не попали в макрос
-    hideRayfield()
-    showOverlay("REC")
-    notify("Запись", "Встань на месте спавна и нажми POSITION" .. (pcMode() and " (F6)" or "") .. " — запись начнётся с этого момента", 6)
-    setStatus("● Жду POSITION")
-end
-
-function Recorder.begin()
-    if not Recorder.armed or Recorder.active then return end
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then notify("Запись", "Персонаж не найден", 3) return end
     Recorder.armed = false
-
     Recorder.actions, Recorder.pendClick, Recorder.pendKey = {}, {}, {}
     Recorder.unitKey, Recorder.nextKey, Recorder.selectedKey = {}, 0, nil
     Recorder.lastWorld, Recorder.lastMove, Recorder.lastCam, Recorder.lastFov = nil, nil, nil, nil
     Recorder.lastMouseT, Recorder.lastMouseX, Recorder.lastMouseY = -1, -100, -100
     Recorder.conns = {}
     Recorder.seen, Recorder.skipped = 0, { ui = 0, touch = 0, err = 0 }
-    Recorder.posCount, Recorder.startPos, Recorder.manualStart = 0, nil, nil
+    Recorder.posCount, Recorder.startPos = 0, nil
+    -- спавн, заданный раньше кнопкой POSITION (вне записи), сохраняется
+    local prev = loadMacro(name)
+    Recorder.manualStart = (prev and prev.StartPositionManual and type(prev.StartPosition) == "table") and prev.StartPosition or nil
     if cfg.recordRemote then pcall(installHook) end
+
     Recorder.t0 = os.clock()
+    Recorder.name = name
     Recorder.active = true
+    hideRayfield()
+    showOverlay("REC")
     hookRecorderSources()
 
-    -- первая позиция = то, что ты задал кнопкой POSITION (спавн), дальше запишется всё остальное
-    Recorder.lastMove = comps12(hrp.CFrame)
-    Recorder.startPos = Recorder.lastMove
-    addAction({ Kind = "Move", CFrame = Recorder.lastMove }, true)
-    addAction({ Kind = "Position", Name = "Start", CFrame = Recorder.startPos })
+    -- позицию персонажа тут НЕ пишем: только запоминаем «исходное», чтобы фиксировать
+    -- уже движение. Камера пишется — от неё зависят клики по карте.
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if hrp then Recorder.lastMove = comps12(hrp.CFrame) end
     local cam = workspace.CurrentCamera
     if cam then
         Recorder.lastCam, Recorder.lastFov = comps12(cam.CFrame), r3(cam.FieldOfView)
         addAction({ Kind = "Camera", CFrame = Recorder.lastCam, Fov = Recorder.lastFov }, true)
     end
-    notify("Запись", ("● ИДЁТ ЗАПИСЬ «%s» — старт (%.0f, %.0f, %.0f)"):format(Recorder.name, Recorder.startPos[1], Recorder.startPos[2], Recorder.startPos[3]), 4)
-    setStatus("● Запись: " .. Recorder.name)
+    notify("Запись", "● ИДЁТ ЗАПИСЬ «" .. name .. "». Спавн: кнопка POSITION" .. (pcMode() and " (F6)" or ""), 5)
+    setStatus("● Запись: " .. name)
 end
 
 -- Стоп: запись выключается СРАЗУ, а тяжёлое сохранение идёт в фоне.
@@ -1044,8 +1036,8 @@ function Recorder.finish(byUi)
     local md = ReplicatedStorage:FindFirstChild("MatchData")
     local mapId = md and md:FindFirstChild("MapId")
     data.Map = mapId and mapId.Value or nil
-    data.StartPosition = Recorder.manualStart or Recorder.startPos
-    data.StartPositionManual = true -- стартовая позиция задана вручную кнопкой POSITION
+    data.StartPosition = Recorder.startPos or Recorder.manualStart
+    data.StartPositionManual = (data.StartPosition ~= nil) and true or nil -- задана вручную кнопкой POSITION
     data.Snapshot = Recorder.snapshot
     data.Stats = stats
     data.Duration = endT
@@ -1089,16 +1081,22 @@ end))
 -- POSITION: при записи — точка маршрута (персонаж придёт сюда при повторе);
 -- вне записи — задаёт СТАРТОВУЮ позицию выбранного макроса (персонаж встанет сюда перед запуском)
 function Recorder.addPosition()
-    if Recorder.armed then Recorder.begin() return end
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then notify("Position", "Персонаж не найден", 3) return end
     local c = comps12(hrp.CFrame)
 
     if Recorder.active then
-        Recorder.posCount = (Recorder.posCount or 0) + 1
-        addAction({ Kind = "Position", Name = "P" .. Recorder.posCount, CFrame = c })
-        notify("Position", ("Сохранена точка P%d (%.0f, %.0f, %.0f)"):format(Recorder.posCount, c[1], c[2], c[3]), 2)
+        if not Recorder.startPos then
+            -- первое нажатие = позиция спавна (стартовая позиция макроса)
+            Recorder.startPos = c
+            addAction({ Kind = "Position", Name = "Start", CFrame = c })
+            notify("Position", ("Спавн сохранён (%.0f, %.0f, %.0f)"):format(c[1], c[2], c[3]), 3)
+        else
+            Recorder.posCount = (Recorder.posCount or 0) + 1
+            addAction({ Kind = "Position", Name = "P" .. Recorder.posCount, CFrame = c })
+            notify("Position", ("Точка P%d (%.0f, %.0f, %.0f)"):format(Recorder.posCount, c[1], c[2], c[3]), 2)
+        end
         return
     end
 
