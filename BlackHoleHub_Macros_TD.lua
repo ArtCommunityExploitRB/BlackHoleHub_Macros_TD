@@ -45,6 +45,12 @@ local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
 local GAME_PLACE  = 131703399727686
 local LOBBY_PLACE = 93712201161812
 local IN_GAME     = (game.PlaceId == GAME_PLACE)
+-- Матч определяем по содержимому игры (PlaceId матча может отличаться от записанного)
+local function inMatch()
+    return game.PlaceId == GAME_PLACE
+        or ReplicatedStorage:FindFirstChild("MatchData") ~= nil
+        or workspace:FindFirstChild("Troops") ~= nil
+end
 
 -- Устройство определяется автоматически
 local function pcMode()
@@ -606,7 +612,7 @@ local Recorder = {
     conns = {}, waveStart = 0, snapshot = nil,
     seen = 0, skipped = { ui = 0, touch = 0, err = 0 },
 }
-local Replay = { playing = false, token = 0, sameView = false, cross = false, cal = Vector2.new(0, 0), moveEnabled = false }
+local Replay = { playing = false, token = 0, sameView = false, cross = false, cal = Vector2.new(0, 0), moveEnabled = false, anchorUntil = 0, t0 = 0 }
 
 local function nowSec() return math.floor((os.clock() - Recorder.t0) * 1000 + 0.5) / 1000 end
 
@@ -718,6 +724,13 @@ end
 -- Плашка «● REC» / «▶ PLAY» — наша собственная, кликабельна как «Стоп» (нужна на телефоне).
 -- Клики по ней не записываются.
 local recGui, recBtn, posBtn
+local ovNote, ovNoteUntil = nil, 0
+local function overlayNote(text, secs)
+    ovNote, ovNoteUntil = text, os.clock() + (secs or 3)
+    print("[BHL] " .. tostring(text))
+    pcall(function() if recBtn then recBtn.Text = text end end)
+end
+
 local function hideRecOverlay()
     pcall(function() if recGui then recGui:Destroy() end end)
     recGui, recBtn, posBtn = nil, nil, nil
@@ -750,11 +763,11 @@ local function showOverlay(kind)
             return b
         end
 
-        local b = mkBtn(210, -10, 10, isRec and Color3.fromRGB(170, 25, 25) or Color3.fromRGB(30, 130, 60), isRec and "● REC" or "▶ PLAY")
+        local b = mkBtn(270, -10, 10, isRec and Color3.fromRGB(170, 25, 25) or Color3.fromRGB(30, 130, 60), isRec and "● REC" or "▶ PLAY")
         recBtn = b
         if isRec then
             -- POS: сохранить текущую позицию персонажа (точка маршрута) — F6 на ПК
-            posBtn = mkBtn(210, -10, 50, Color3.fromRGB(40, 90, 170), pcMode() and "POSITION (F6)" or "POSITION")
+            posBtn = mkBtn(270, -10, 50, Color3.fromRGB(40, 90, 170), pcMode() and "POSITION (F6)" or "POSITION")
             posBtn.Activated:Connect(function() Recorder.addPosition() end)
         end
         recGui.Parent = PlayerGui
@@ -771,8 +784,8 @@ local function showOverlay(kind)
             while recBtn == b do
                 local alive = (isRec and (Recorder.active or Recorder.armed)) or ((not isRec) and Replay.playing)
                 if not alive then break end
-                if isRec and Recorder.noteUntil and os.clock() < Recorder.noteUntil then
-                    b.Text = Recorder.note
+                if ovNote and os.clock() < ovNoteUntil then
+                    b.Text = ovNote
                 elseif isRec and Recorder.armed then
                     b.Text = "● REC · жду POSITION"
                 else
@@ -1214,6 +1227,11 @@ function Recorder.finish(byUi)
     if ok then
         notify("Запись", ("■ Сохранено «%s»: %d действий, %.0f сек\nКликов нажато: %d (мимо меню: %d, тач без кнопки: %d)"):format(Recorder.name, #actions, endT, Recorder.seen, Recorder.skipped.ui, Recorder.skipped.touch), 5)
         if saveNote then notify("Запись", "Примечание: " .. tostring(saveNote), 5) end
+        if data.StartPosition then
+            notify("Запись", "Спавн в макросе: ✔ (при Play персонаж телепортируется туда)", 5)
+        else
+            notify("Запись", "⚠ Спавн НЕ сохранён — при Play телепорта не будет. Нажми POSITION во время записи.", 7)
+        end
     else
         warn("[BHL] save failed:", saveNote)
         notify("Запись", "Ошибка сохранения: " .. tostring(saveNote):sub(1, 140), 8)
@@ -1263,8 +1281,7 @@ function Recorder.addPosition()
         addAction({ Kind = "Position", Name = "Start", CFrame = c })
         pcall(function() if posBtn then posBtn:Destroy() end end)
         posBtn = nil
-        Recorder.note, Recorder.noteUntil = "✔ СПАВН СОХРАНЁН", os.clock() + 2.5
-        if recBtn then recBtn.Text = Recorder.note end
+        overlayNote("✔ СПАВН СОХРАНЁН", 2.5)
         notify("Position", ("Спавн сохранён (%.0f, %.0f, %.0f). Дальше пишется всё остальное"):format(c[1], c[2], c[3]), 4)
         return
     end
@@ -1386,7 +1403,7 @@ end
 
 -- Юниты: любой новый юнит пишем (UnitAdded), а если он появился сразу после
 -- моего клика по земле — этот клик помечается как Place (название, позиция, цена)
-if IN_GAME then
+do
     task.spawn(function()
         local troops = workspace:WaitForChild("Troops", 15)
         if not troops or not State.Alive then return end
@@ -1463,8 +1480,7 @@ function Replay.stop(silent)
     end
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if cam and hum then pcall(function() cam.CameraSubject = hum end) end
-    Replay.startCF, Replay.moveCF = nil, nil
-    Replay.waitingForStart = false
+    Replay.startCF, Replay.moveCF, Replay.anchorCF = nil, nil, nil
     pcall(function() local hm = char and char:FindFirstChildOfClass("Humanoid") if hm and hrp then hm:MoveTo(hrp.Position) end end)
 
     hideRecOverlay()
@@ -1565,7 +1581,7 @@ local function buildTimeline(actions, remoteMode)
         local k, t = a.Kind, (a.Time or 0)
         if k == "Position" then
             if a.Name ~= "Start" then push(t, k, a) end
-        elseif k == "Move" or k == "Camera" then
+        elseif k == "Move" then
             push(t, k, a)
         elseif k == "Remote" then
             if remoteMode then push(t, "Remote", a) end
@@ -1627,76 +1643,12 @@ local function snapTo(cf)
     if not cf then return false end
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not hrp or (hum and hum.Health <= 0) then return false end
-    local ok = pcall(function()
-        hrp.CFrame = cf
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-    end)
-    return ok
-end
-
--- Ждём полностью загруженного персонажа: запуск не должен терять стартовую позицию
--- из-за CharacterAdded/респавна или позднего появления HumanoidRootPart.
-local function waitForLiveCharacter(timeout, token)
-    local deadline = os.clock() + (timeout or 12)
-    repeat
-        if not Replay.playing or (token and Replay.token ~= token) or not State.Alive then
-            return nil, nil, "запуск отменён"
-        end
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if char and hrp and hum and hum.Health > 0 then
-            return char, hrp
-        end
-        task.wait(0.15)
-    until os.clock() >= deadline
-    return nil, nil, "персонаж не загрузился за отведённое время"
-end
-
--- Надёжный старт: несколько попыток выставить CFrame и подтверждение фактической
--- позиции. Только после подтверждения запускается таймер и первая команда макроса.
-local function teleportAndConfirm(cf, token)
-    if typeof(cf) ~= "CFrame" then return false, "стартовая позиция повреждена" end
-    if cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then
-        return false, "стартовая позиция находится ниже безопасной высоты"
-    end
-    local _, hrp, why = waitForLiveCharacter(15, token)
-    if not hrp then return false, why end
-
-    for attempt = 1, 10 do
-        if not Replay.playing or Replay.token ~= token or not State.Alive then
-            return false, "запуск отменён"
-        end
-        local char = LocalPlayer.Character
-        hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not hrp then
-            local _, newRoot = waitForLiveCharacter(5, token)
-            hrp = newRoot
-        end
-        if not hrp then return false, "HumanoidRootPart пропал во время запуска" end
-
-        snapTo(cf)
-        local confirmUntil = os.clock() + 0.65
-        while os.clock() < confirmUntil do
-            if not Replay.playing or Replay.token ~= token then
-                return false, "запуск отменён"
-            end
-            char = LocalPlayer.Character
-            hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp and (hrp.Position - cf.Position).Magnitude <= 8 then
-                task.wait(0.25)
-                if LocalPlayer.Character == char and hrp.Parent and (hrp.Position - cf.Position).Magnitude <= 10 then
-                    return true
-                end
-            end
-            task.wait(0.08)
-        end
-        task.wait(0.2)
-    end
-    return false, "игра не подтвердила переход к сохранённой позиции; макрос не запущен"
+    if not hrp then return false end
+    local ok = pcall(function() char:PivotTo(cf) end)
+    if not ok then hrp.CFrame = cf end
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+    return true
 end
 
 -- Персонаж ИДЁТ к записанной точке (Humanoid:MoveTo) — без телепорта каждый кадр.
@@ -1709,6 +1661,17 @@ local function followMove()
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum or hum.Health <= 0 then return end
+
+    -- первые секунды после телепорта на спавн игра (или её скрипты) может вернуть персонажа на старт —
+    -- пока записанное движение ещё не началось, ставим его на спавн заново
+    local anc = Replay.anchorCF
+    if anc and os.clock() < Replay.anchorUntil and cf == anc then
+        if (hrp.Position - anc.Position).Magnitude > 4 and os.clock() - lastSnap > 0.3 then
+            lastSnap = os.clock()
+            snapTo(anc)
+        end
+        return
+    end
     local dist = (hrp.Position - cf.Position).Magnitude
     if dist > 40 then
         if os.clock() - lastSnap > 1.5 then
@@ -1819,7 +1782,7 @@ function Replay.start(name)
     local mdata = ReplicatedStorage:FindFirstChild("MatchData")
     local mapV = mdata and mdata:FindFirstChild("MapId")
     local curMap = mapV and mapV.Value
-    Replay.noMove = (not IN_GAME) or (macro.Map ~= nil and curMap ~= nil and macro.Map ~= curMap)
+    Replay.noMove = (not inMatch()) or (macro.Map ~= nil and curMap ~= nil and macro.Map ~= curMap)
     if Replay.noMove then
         notify("Macros", ("Движение отключено: карта макроса «%s», сейчас «%s»"):format(tostring(macro.Map), tostring(curMap)), 5)
     end
@@ -1830,7 +1793,6 @@ function Replay.start(name)
     -- ПОКА СПАВН НЕ СОХРАНЁН В МАКРОСЕ — ПЕРСОНАЖ НИКУДА НЕ ТЕЛЕПОРТИРУЕТСЯ И ПО ПУТИ НЕ ХОДИТ.
     -- Если спавн сохранён: встаёт туда, потом идёт по записи.
     Replay.moveEnabled = (not Replay.noMove) and (macro.StartPosition ~= nil)
-    Replay.waitingForStart = Replay.moveEnabled
     if not macro.StartPosition then
         print("[BHL] В макросе нет сохранённого спавна — персонаж не телепортируется")
     end
@@ -1840,6 +1802,11 @@ function Replay.start(name)
     local myToken = Replay.token
     hideRayfield()      -- после playing = true, иначе «сторож» сразу завершится
     showOverlay("PLAY")
+    if Replay.noMove then
+        overlayNote("⚠ другая карта — без телепорта", 6)
+    elseif not macro.StartPosition then
+        overlayNote("⚠ в макросе нет спавна — без телепорта", 6)
+    end
     local cam = workspace.CurrentCamera
     prevCamType = cam and cam.CameraType
     prevFov = cam and cam.FieldOfView
@@ -1849,44 +1816,60 @@ function Replay.start(name)
         if not remoteMode then autoCalibrate() end
         if not Replay.playing or Replay.token ~= myToken or not State.Alive then return end
 
-        -- СНАЧАЛА стартовая позиция. До подтверждения телепорта временная шкала
-        -- не идёт: ни один клик/апгрейд не выполнится в старом месте.
+        -- стартовая позиция макроса: телепортируемся туда и идём дальше
         if macro.StartPosition and Replay.moveEnabled then
-            local startCF = cfFrom(macro.StartPosition)
-            if not startCF then
-                Replay.stop(true)
-                notify("Macros", "Стартовая позиция повреждена. Пересохрани её через F6.", 6)
-                return
+            local cf = cfFrom(macro.StartPosition)
+            if cf and cf.Position.Y >= workspace.FallenPartsDestroyHeight + 30 then
+                if snapTo(cf) then
+                    Replay.moveCF, Replay.moved = cf, true
+                    Replay.anchorCF, Replay.anchorUntil = cf, os.clock() + 3
+                    overlayNote("✔ телепорт на спавн", 2.5)
+                    -- проверка: не отменила ли игра телепорт
+                    task.delay(0.9, function()
+                        if not Replay.playing or Replay.token ~= myToken then return end
+                        local ch = LocalPlayer.Character
+                        local hr = ch and ch:FindFirstChild("HumanoidRootPart")
+                        if hr and (hr.Position - cf.Position).Magnitude > 8 and Replay.anchorCF == cf and Replay.moveCF == cf then
+                            overlayNote("⚠ игра возвращает персонажа с спавна", 6)
+                        end
+                    end)
+                else
+                    overlayNote("⚠ персонаж не найден — телепорта нет", 5)
+                end
             end
-            setStatus("⏳ Перехожу на сохранённую позицию…")
-            local okStart, startErr = teleportAndConfirm(startCF, myToken)
-            if not okStart then
-                Replay.stop(true)
-                notify("Macros", "Не удалось начать: " .. tostring(startErr), 7)
-                setStatus("Ошибка стартовой позиции")
-                return
-            end
-            Replay.moveCF, Replay.moved = startCF, true
-            task.wait(0.25) -- даём персонажу и игровому интерфейсу стабилизироваться
         end
 
-        if not Replay.playing or Replay.token ~= myToken or not State.Alive then return end
-
-        -- камера держится принудительно (игровой скрипт камеры не сможет её сдвинуть)
-        pcall(function() RunService:UnbindFromRenderStep("BHL_Cam") end)
-        Replay.camTarget = nil
-        RunService:BindToRenderStep("BHL_Cam", Enum.RenderPriority.Camera.Value + 1, function()
-            local t, c = Replay.camTarget, workspace.CurrentCamera
-            if t and c and Replay.playing then
-                c.CameraType = Enum.CameraType.Scriptable
-                c.CFrame = t.cf
-                if t.fov then c.FieldOfView = t.fov end
+        -- камера: каждый кадр ставим ту, что была в записи в этот момент (ступенями, без сглаживания)
+        local camT, camC, camF = {}, {}, {}
+        for _, a in ipairs(macro.Actions) do
+            if a.Kind == "Camera" then
+                local ccf = cfFrom(a.CFrame)
+                if ccf then
+                    camT[#camT + 1] = a.Time or 0
+                    camC[#camC + 1] = ccf
+                    camF[#camF + 1] = a.Fov
+                end
             end
-        end)
+        end
 
         local i, lastStatus = 1, 0
-        local startClock = os.clock()
+        Replay.t0 = os.clock()
         local blockedSince
+
+        pcall(function() RunService:UnbindFromRenderStep("BHL_Cam") end)
+        if #camT > 0 then
+            local ci = 1
+            RunService:BindToRenderStep("BHL_Cam", Enum.RenderPriority.Camera.Value + 1, function()
+                if not Replay.playing or Replay.token ~= myToken then return end
+                local c = workspace.CurrentCamera
+                if not c then return end
+                local tnow = os.clock() - Replay.t0
+                while camT[ci + 1] and camT[ci + 1] <= tnow do ci = ci + 1 end
+                c.CameraType = Enum.CameraType.Scriptable
+                c.CFrame = camC[ci]
+                if camF[ci] then c.FieldOfView = camF[ci] end
+            end)
+        end
 
         -- покупка (Place / Upgrade) не имеет смысла, если денег не хватает: клик просто не пройдёт
         -- (юнит остаётся красным «призраком»). Ждём деньги, но не дольше 2 минут на одно действие.
@@ -1900,7 +1883,7 @@ function Replay.start(name)
 
         Replay.conn = RunService.Heartbeat:Connect(function(dt)
             if not Replay.playing or Replay.token ~= myToken then return end
-            local now = os.clock() - startClock
+            local now = os.clock() - Replay.t0
             followMove()
             local e = tl[i]
             local blocked, needA, haveM = false, nil, nil
@@ -1920,7 +1903,7 @@ function Replay.start(name)
                     needA._noWait = true -- ждали слишком долго — жмём как есть
                     blockedSince = nil
                 else
-                    startClock = startClock + dt -- время макроса стоит, пока не хватает денег
+                    Replay.t0 = Replay.t0 + dt -- время макроса стоит, пока не хватает денег
                     if os.clock() - lastStatus > 0.5 then
                         lastStatus = os.clock()
                         setStatus(("⏳ жду деньги: нужно $%d, есть $%d"):format(needA.Cost, haveM or 0))
@@ -2049,7 +2032,7 @@ if cfg.autoExecute then task.defer(queueSelf, false) end
 ---------------------------------------------------------------------
 local lastAutoStart = -100
 local function tryAutoPlay(reason)
-    if not State.Alive or not IN_GAME or not pcfg.autoPlay then return end
+    if not State.Alive or not inMatch() or not pcfg.autoPlay then return end
     local name = pcfg.selectedMacro
     if not name or name == "" or name == NO_MACRO then return end
     if Recorder.active or Recorder.armed or Recorder.saving then return end
@@ -2063,7 +2046,7 @@ local function tryAutoPlay(reason)
     Replay.start(name)
 end
 
-if IN_GAME then
+do
     task.spawn(function()
         local t0 = os.clock()
         while State.Alive and os.clock() - t0 < 25 do
@@ -2274,7 +2257,7 @@ task.spawn(function()
         Name = "AutoPlay every match", CurrentValue = pcfg.autoPlay,
         Callback = function(v) pcfg.autoPlay = v saveAll() end,
     })
-    statusLabel = MacrosTab:CreateLabel(pcMode() and "ПК: F8 запись/стоп | F6 сохранить позицию | F5 запуск/стоп" or "Телефон: Record / Play / Position")
+    statusLabel = MacrosTab:CreateLabel(pcMode() and "ПК: F8 запись | F5 запуск/стоп" or "Телефон: Record / Play")
 
     ---------------------------------------------- Settings
     SettingsTab:CreateToggle({
