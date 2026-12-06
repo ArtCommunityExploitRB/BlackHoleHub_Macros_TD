@@ -1,17 +1,19 @@
 --[[
-    BlackHoleHub_LTTD  by  ART1XL1S      (UI: Rayfield)
-    Игра: Legacy   PlaceId игры 131703399727686 | лобби 93712201161812
+    BlackHoleHub_Macros_TD  by  ART1XL1S      (UI: Rayfield)
+    Макрорекордер для ЛЮБЫХ Tower Defense игр на Roblox.
+    Известные игры (профили): Legacy TD (LTTD), OFNTD. Остальные определяются автоматически.
 
-    Папка MacrosBHL_LTTD/
-        Player/Settings.json   настройки скрипта
-        Player/Player.json     выбранный макрос, AutoPlay
-        Macros/<имя>.json      макрос (Actions: Place / Upgrade / Target / Sell / Skip / Vote ...)
-        Macros/<имя>.bak       резервная копия
+    Папка BlackHoleHub_Macros_TD/
+        Player/Settings.json      настройки скрипта
+        Player/Player.json        выбранный макрос, AutoPlay
+        Macros/<Игра>/<имя>.json  макрос (у каждой игры своя папка)
+        Macros/<Игра>/<имя>.bak   резервная копия
+    (макросы из старой папки MacrosBHL_LTTD переносятся автоматически)
 
-    ПК:      F8 = запись старт/стоп, F5 = запуск/стоп макроса
-    Телефон: кнопки Record / Play
+    ПК:      F8 = запись старт/стоп, F5 = запуск/стоп макроса, F6 = POSITION (спавн)
+    Телефон: кнопки Record / Play, на плашке REC — синяя кнопка POSITION
 
-    Для Auto Execute: SELF_URL (raw-ссылка на этот файл) ИЛИ файл MacrosBHL_LTTD/BlackHoleHub_LTTD.lua
+    Для Auto Execute: SELF_URL (raw-ссылка на этот файл) ИЛИ файл BlackHoleHub_Macros_TD/BlackHoleHub_Macros_TD.lua
 ]]
 
 local SELF_URL = "https://raw.githubusercontent.com/ArtCommunityExploitRB/BlackHoleHub_Macros_TD/refs/heads/main/BlackHoleHub_Macros_TD.lua"
@@ -19,11 +21,11 @@ local SELF_URL = "https://raw.githubusercontent.com/ArtCommunityExploitRB/BlackH
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local genv = (getgenv and getgenv()) or _G
-if genv.BHL_LTTD and type(genv.BHL_LTTD.Cleanup) == "function" then
-    pcall(genv.BHL_LTTD.Cleanup)
+if genv.BHL_TD and type(genv.BHL_TD.Cleanup) == "function" then
+    pcall(genv.BHL_TD.Cleanup)
 end
 local State = { Alive = true, Conns = {} }
-genv.BHL_LTTD = State
+genv.BHL_TD = State
 local function track(c) State.Conns[#State.Conns + 1] = c return c end
 
 ---------------------------------------------------------------------
@@ -42,14 +44,214 @@ if not okVIM then VIM = nil end
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
 
-local GAME_PLACE  = 131703399727686
-local LOBBY_PLACE = 93712201161812
-local IN_GAME     = (game.PlaceId == GAME_PLACE)
--- Матч определяем по содержимому игры (PlaceId матча может отличаться от записанного)
+---------------------------------------------------------------------
+-- АДАПТЕР ИГРЫ. Скрипт работает в ЛЮБЫХ TD:
+--  • для известных игр есть профиль (LTTD, OFNTD),
+--  • для остальных всё определяется автоматически по типичным названиям
+--    (папка башен, значение волны, надпись с деньгами, точка карты, кнопки).
+---------------------------------------------------------------------
+local function resolveFrom(root, path)
+    local cur = root
+    for _, n in ipairs(path) do
+        cur = cur and cur:FindFirstChild(n)
+        if not cur then return nil end
+    end
+    return cur
+end
+
+local PROFILES = {
+    {
+        key = "LTTD", name = "Legacy TD",
+        places = { [131703399727686] = true, [93712201161812] = true },
+        match = { [131703399727686] = true },
+        towers = { "Troops" },
+        wave = { { "MatchData", "CurrentWave" } },
+        state = { "MatchData" },
+        money = { { "Match", "MoneyFrame", "GameMoney" } },
+        mapId = { { "MatchData", "MapId" } },
+        anchors = { { "Route", "Start" }, { "Route", "End" }, { "Ground", "Map Base" }, { "SpawnLocation" } },
+        ghosts = { "PlacingModels" },
+    },
+    {
+        key = "OFNTD", name = "OFNTD",
+        places = { [136111221974160] = true, [108020068529535] = true },
+        match = { [136111221974160] = true },
+        towers = { "Towers" },
+        wave = { { "Values", "Wave" } },
+        state = { "Values" },
+        money = { { "Top", "Money" } },
+        anchors = { { "Map", "Spawn" }, { "Map", "PathPart" } },
+        ghosts = { "TowerHelpers", "Visuals" },
+    },
+}
+
+-- то, что ищем в играх без профиля
+local GENERIC = {
+    towers  = { "Troops", "Towers", "Units", "Tower", "Defenders", "PlacedTowers", "Allies" },
+    wave    = { { "MatchData", "CurrentWave" }, { "Values", "Wave" }, { "GameValues", "Wave" }, { "GameData", "Wave" },
+                { "GameData", "CurrentWave" }, { "Wave" }, { "CurrentWave" } },
+    state   = { "MatchData", "Values", "GameData", "GameValues", "Match", "Game" },
+    money   = { { "Match", "MoneyFrame", "GameMoney" }, { "Top", "Money" }, { "HUD", "Money" }, { "MainGui", "Money" },
+                { "Main", "Money" }, { "GUI", "Money" } },
+    mapId   = { { "MatchData", "MapId" }, { "Values", "MapId" }, { "Values", "Map" }, { "Values", "MapName" },
+                { "GameData", "Map" } },
+    anchors = { { "Route", "Start" }, { "Map", "Spawn" }, { "Map", "PathPart" }, { "Path", "Start" }, { "Paths", "Start" },
+                { "Waypoints", "Start" }, { "Waypoints", "1" }, { "Ground", "Map Base" }, { "Spawn" }, { "SpawnLocation" } },
+    ghosts  = { "PlacingModels", "Placement", "Ghosts", "Preview", "TowerHelpers", "Enemies", "Attackers", "Mobs" },
+}
+
+local PROFILE
+for _, pr in ipairs(PROFILES) do
+    if pr.places[game.PlaceId] then PROFILE = pr break end
+end
+local GAME_KEY  = PROFILE and PROFILE.key or ("Game_" .. tostring(game.GameId))
+local GAME_NAME = PROFILE and PROFILE.name or ("Game " .. tostring(game.GameId))
+
+-- список: сначала то, что задано в профиле, потом общее
+local function merged(field)
+    local out = {}
+    if PROFILE and PROFILE[field] then for _, v in ipairs(PROFILE[field]) do out[#out + 1] = v end end
+    for _, v in ipairs(GENERIC[field]) do out[#out + 1] = v end
+    return out
+end
+
+local cache = {}
+
+local function towersFolder()
+    local c = cache.towers
+    if c and c.Parent then return c end
+    cache.towers = nil
+    for _, n in ipairs(merged("towers")) do
+        local f = workspace:FindFirstChild(n)
+        if f then cache.towers = f return f end
+    end
+    return nil
+end
+
+local function waveValue()
+    local c = cache.wave
+    if c and c.Parent then return c end
+    cache.wave = nil
+    for _, path in ipairs(merged("wave")) do
+        local v = resolveFrom(ReplicatedStorage, path)
+        if v and v:IsA("ValueBase") then cache.wave = v return v end
+    end
+    -- запасной вариант: значение с именем Wave / CurrentWave где-то в ReplicatedStorage (не чаще раза в 5 сек)
+    if os.clock() - (cache.waveScanAt or -10) > 5 then
+        cache.waveScanAt = os.clock()
+        local n = 0
+        for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+            n = n + 1
+            if n > 6000 then break end
+            if d:IsA("ValueBase") then
+                local ln = d.Name:lower()
+                if ln == "wave" or ln == "currentwave" or ln == "waves" then cache.wave = d return d end
+            end
+        end
+    end
+    return nil
+end
+
+local function curWave()
+    local v = waveValue()
+    if not v then return 0 end
+    local ok, x = pcall(function() return v.Value end)
+    if not ok then return 0 end
+    return tonumber(x) or 0
+end
+
+-- папка со значениями матча (волна, здоровье базы, скорость...)
+local function stateFolder()
+    for _, n in ipairs(merged("state")) do
+        local f = ReplicatedStorage:FindFirstChild(n)
+        if f and f:FindFirstChildWhichIsA("ValueBase") then return f end
+    end
+    return nil
+end
+
+local function mapName()
+    for _, path in ipairs(merged("mapId")) do
+        local v = resolveFrom(ReplicatedStorage, path)
+        if v and v:IsA("ValueBase") then
+            local ok, x = pcall(function() return v.Value end)
+            if ok and x ~= nil and tostring(x) ~= "" then return tostring(x) end
+        end
+    end
+    return nil
+end
+
+-- «матч» = есть папка башен и значение волны (или PlaceId матча из профиля)
 local function inMatch()
-    return game.PlaceId == GAME_PLACE
-        or ReplicatedStorage:FindFirstChild("MatchData") ~= nil
-        or workspace:FindFirstChild("Troops") ~= nil
+    if PROFILE and PROFILE.match and PROFILE.match[game.PlaceId] then return true end
+    return towersFolder() ~= nil and waveValue() ~= nil
+end
+
+-- папки, которые нельзя учитывать при луче от курсора (призрак постановки, враги, эффекты)
+local function ghostFolders()
+    local out = {}
+    for _, n in ipairs(merged("ghosts")) do
+        local f = workspace:FindFirstChild(n)
+        if f then out[#out + 1] = f end
+    end
+    return out
+end
+
+-- деньги -------------------------------------------------------------------
+local function parseMoneyText(txt)
+    if type(txt) ~= "string" then return nil end
+    local t = txt:gsub("[%$,%s]", "")
+    local num, suf = t:match("^([%d%.]+)([KkMmBbTt]?)$")
+    num = tonumber(num)
+    if not num then return nil end
+    local mult = ({ k = 1e3, m = 1e6, b = 1e9, t = 1e12 })[(suf or ""):lower()] or 1
+    return math.floor(num * mult + 0.5)
+end
+
+local function moneyLabel()
+    local l = cache.money
+    if l and l.Parent then return l end
+    cache.money = nil
+    for _, path in ipairs(merged("money")) do
+        local o = resolveFrom(PlayerGui, path)
+        if o and o:IsA("TextLabel") then cache.money = o return o end
+    end
+    -- автопоиск по названию и формату текста (не чаще раза в 4 сек)
+    if os.clock() - (cache.moneyScanAt or -10) > 4 then
+        cache.moneyScanAt = os.clock()
+        local n = 0
+        for _, d in ipairs(PlayerGui:GetDescendants()) do
+            n = n + 1
+            if n > 8000 then break end
+            if d:IsA("TextLabel") then
+                local ln = d.Name:lower()
+                if (ln:find("money") or ln:find("cash") or ln:find("coin") or ln:find("gold") or ln:find("currency"))
+                    and parseMoneyText(d.Text) then
+                    cache.money = d
+                    return d
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function getMoney()
+    local lbl = moneyLabel()
+    if lbl then
+        local v = parseMoneyText(lbl.Text)
+        if v then return v end
+    end
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    if ls then
+        for _, c in ipairs(ls:GetChildren()) do
+            local ln = c.Name:lower()
+            if c:IsA("ValueBase") and (ln == "cash" or ln == "money" or ln == "coins" or ln == "gold") then
+                local x = tonumber(c.Value)
+                if x then return math.floor(x) end
+            end
+        end
+    end
+    return nil
 end
 
 -- Устройство определяется автоматически
@@ -60,18 +262,43 @@ end
 ---------------------------------------------------------------------
 -- Файлы
 ---------------------------------------------------------------------
-local ROOT          = "MacrosBHL_LTTD"
+local ROOT          = "BlackHoleHub_Macros_TD"
+local OLD_ROOT      = "MacrosBHL_LTTD" -- прежняя папка (макросы переносятся автоматически)
 local PLAYER_DIR    = ROOT .. "/Player"
-local MACROS_DIR    = ROOT .. "/Macros"
+local MACROS_ROOT   = ROOT .. "/Macros"
+local MACROS_DIR    = MACROS_ROOT .. "/" .. GAME_KEY -- у каждой игры своя папка макросов
 local SETTINGS_FILE = PLAYER_DIR .. "/Settings.json"
 local PLAYER_FILE   = PLAYER_DIR .. "/Player.json"
-local MAIN_FILE     = ROOT .. "/BlackHoleHub_LTTD.lua"
+local MAIN_FILE     = ROOT .. "/BlackHoleHub_Macros_TD.lua"
 
 local FS_OK = (writefile and readfile and isfile and isfolder and makefolder) and true or false
 if FS_OK then
-    for _, d in ipairs({ ROOT, PLAYER_DIR, MACROS_DIR }) do
+    for _, d in ipairs({ ROOT, PLAYER_DIR, MACROS_ROOT, MACROS_DIR }) do
         if not isfolder(d) then pcall(makefolder, d) end
     end
+end
+
+-- перенос настроек и макросов из старой папки MacrosBHL_LTTD
+if FS_OK and listfiles then
+    pcall(function()
+        if not isfolder(OLD_ROOT) then return end
+        local function copyFile(from, to)
+            if isfile(to) or not isfile(from) then return end
+            local ok, data = pcall(readfile, from)
+            if ok and data then pcall(writefile, to, data) end
+        end
+        for _, nm in ipairs({ "Settings.json", "Player.json" }) do
+            copyFile(OLD_ROOT .. "/Player/" .. nm, PLAYER_DIR .. "/" .. nm)
+        end
+        if GAME_KEY == "LTTD" and isfolder(OLD_ROOT .. "/Macros") then
+            for _, f in ipairs(listfiles(OLD_ROOT .. "/Macros")) do
+                local nm = tostring(f):match("([^/\\]+)$")
+                if nm and (nm:match("%.json$") or nm:match("%.bak$")) then
+                    copyFile(OLD_ROOT .. "/Macros/" .. nm, MACROS_DIR .. "/" .. nm)
+                end
+            end
+        end
+    end)
 end
 
 local function readJson(path, default)
@@ -135,12 +362,6 @@ end
 local setStatus = function() end
 
 local function r3(x) return math.floor(x * 1000 + 0.5) / 1000 end
-
-local function curWave()
-    local md = ReplicatedStorage:FindFirstChild("MatchData")
-    local v = md and md:FindFirstChild("CurrentWave")
-    return v and v.Value or 0
-end
 
 local function viewport()
     local cam = workspace.CurrentCamera
@@ -218,25 +439,58 @@ local function sameComps(a, b)
     return true
 end
 
-local function resolveFrom(root, path)
-    local cur = root
-    for _, n in ipairs(path) do
-        cur = cur and cur:FindFirstChild(n)
-        if not cur then return nil end
+-- ЯКОРЬ КАРТЫ. Карта в каждом матче появляется в СЛУЧАЙНОМ месте мира, поэтому абсолютные
+-- координаты из прошлого матча указывают мимо. Все позиции (спавн, путь, камера, точки кликов,
+-- юниты) хранятся относительно точки самой карты и при повторе пересчитываются в мировые.
+local anchorPart, anchorName
+local function anchorCFOf(inst)
+    if inst:IsA("BasePart") then return inst.CFrame end
+    if inst:IsA("Model") then
+        local ok, cf = pcall(function() return inst:GetPivot() end)
+        if ok then return cf end
     end
-    return cur
+    return nil
+end
+local function currentAnchor()
+    if anchorPart and anchorPart.Parent then
+        local cf = anchorCFOf(anchorPart)
+        if cf then return cf, anchorName end
+    end
+    anchorPart, anchorName = nil, nil
+    for _, path in ipairs(merged("anchors")) do
+        local inst = resolveFrom(workspace, path)
+        if inst and (inst:IsA("BasePart") or inst:IsA("Model")) then
+            local cf = anchorCFOf(inst)
+            if cf then
+                anchorPart, anchorName = inst, table.concat(path, ".")
+                return cf, anchorName
+            end
+        end
+    end
+    return nil
 end
 
--- Деньги из Match.MoneyFrame.GameMoney ("$1,234", "$1.2K" ...)
-local function getMoney()
-    local lbl = resolveFrom(PlayerGui, { "Match", "MoneyFrame", "GameMoney" })
-    if not lbl or not lbl:IsA("TextLabel") then return nil end
-    local txt = lbl.Text:gsub(",", "")
-    local num, suf = txt:match("([%d%.]+)%s*([KkMmBb]?)")
-    num = tonumber(num)
-    if not num then return nil end
-    local mult = ({ k = 1e3, m = 1e6, b = 1e9 })[(suf or ""):lower()] or 1
-    return math.floor(num * mult + 0.5)
+local Space = { mode = "World" } -- "Map" = координаты относительно якоря карты
+local function relCF(cf)
+    if Space.mode == "Map" then
+        local a = currentAnchor()
+        if a then return a:ToObjectSpace(cf) end
+    end
+    return cf
+end
+local function relPt(v)
+    if Space.mode == "Map" then
+        local a = currentAnchor()
+        if a then v = a:PointToObjectSpace(v) end
+    end
+    return { r3(v.X), r3(v.Y), r3(v.Z) }
+end
+local function relVec(v)
+    if Space.mode == "Map" then
+        local a = currentAnchor()
+        if a then v = a:VectorToObjectSpace(v) end
+    end
+    return { r3(v.X), r3(v.Y), r3(v.Z) }
 end
 
 ---------------------------------------------------------------------
@@ -357,7 +611,7 @@ end
 local function newMacroData(name)
     local vp = viewport()
     return {
-        Name = name, Game = "LegacyTD", Version = 2, Created = os.time(),
+        Name = name, Game = GAME_KEY, GameName = GAME_NAME, Version = 2, Created = os.time(),
         Device = pcMode() and "PC" or "Mobile",
         Viewport = { X = vp.X, Y = vp.Y },
         TimeOrigin = "Start", TimeBasis = "Seconds",
@@ -438,22 +692,21 @@ local function worldInfo(x, y)
         local filter = {}
         local char = LocalPlayer.Character
         if char then filter[#filter + 1] = char end
-        local pm = workspace:FindFirstChild("PlacingModels")
-        if pm then filter[#filter + 1] = pm end
+        for _, gf in ipairs(ghostFolders()) do filter[#filter + 1] = gf end
         rayParams.FilterDescendantsInstances = filter
         local ray = cam:ViewportPointToRay(x, y)
         local hit = workspace:Raycast(ray.Origin, ray.Direction * 2000, rayParams)
         local pt = hit and hit.Position or (ray.Origin + ray.Direction * 500)
-        local info = { Pos = { r3(pt.X), r3(pt.Y), r3(pt.Z) } }
-        local troops = workspace:FindFirstChild("Troops")
+        local info = { Pos = relPt(pt) }
+        local troops = towersFolder()
         if hit and troops then
             local cur = hit.Instance
             while cur and cur ~= workspace do
                 if cur.Parent == troops then
                     local pv = cur:GetPivot().Position
                     info.Model = cur
-                    info.UnitPos = { r3(pv.X), r3(pv.Y), r3(pv.Z) }
-                    info.Off = { r3(pt.X - pv.X), r3(pt.Y - pv.Y), r3(pt.Z - pv.Z) }
+                    info.UnitPos = relPt(pv)
+                    info.Off = relVec(pt - pv)
                     break
                 end
                 cur = cur.Parent
@@ -466,16 +719,16 @@ end
 
 -- Вид действия по GUI-элементу
 local function classifyGui(path)
-    local s = table.concat(path, "/")
-    if s:find("SkipWave") then return "Skip" end
-    if s:find("AutoSkip") then return "AutoSkip" end
-    if path[1] == "VotingFrame" or s:find("VoteFrame") then return "Vote" end
-    if s:find("PlayAgain") then return "PlayAgain" end
-    if s:find("ReturnToLobby") then return "Lobby" end
-    if s:find("Upgrade") then return "Upgrade" end
-    if s:find("Target") then return "Target" end
-    if s:find("Sell") then return "Sell" end
-    if s:find("Troop%d") then return "Slot" end
+    local s = table.concat(path, "/"):lower()
+    if s:find("autoskip", 1, true) then return "AutoSkip" end
+    if s:find("skip", 1, true) then return "Skip" end
+    if s:find("vote", 1, true) or s:find("modifier", 1, true) or s:find("difficulty", 1, true) then return "Vote" end
+    if s:find("playagain", 1, true) or s:find("replay", 1, true) or s:find("retry", 1, true) or s:find("again", 1, true) then return "PlayAgain" end
+    if s:find("lobby", 1, true) or s:find("leave", 1, true) then return "Lobby" end
+    if s:find("upgrade", 1, true) then return "Upgrade" end
+    if s:find("sell", 1, true) then return "Sell" end
+    if s:find("target", 1, true) then return "Target" end
+    if s:find("troop%d") or s:find("unit%d") or s:find("tower%d") or s:find("slot", 1, true) or s:find("hotbar", 1, true) then return "Slot" end
     return "Click"
 end
 
@@ -612,7 +865,7 @@ local Recorder = {
     conns = {}, waveStart = 0, snapshot = nil,
     seen = 0, skipped = { ui = 0, touch = 0, err = 0 },
 }
-local Replay = { playing = false, token = 0, sameView = false, cross = false, cal = Vector2.new(0, 0), moveEnabled = false, anchorUntil = 0, t0 = 0 }
+local Replay = { space = "World", playing = false, token = 0, sameView = false, cross = false, cal = Vector2.new(0, 0), moveEnabled = false, anchorUntil = 0, t0 = 0 }
 
 local function nowSec() return math.floor((os.clock() - Recorder.t0) * 1000 + 0.5) / 1000 end
 
@@ -853,7 +1106,7 @@ local function resolvePath(p)
 end
 
 local function unitModelOf(inst)
-    local troops = workspace:FindFirstChild("Troops")
+    local troops = towersFolder()
     if not troops then return nil end
     local cur = inst
     while cur and cur ~= workspace do
@@ -864,7 +1117,7 @@ local function unitModelOf(inst)
 end
 
 local function findUnit(name, pos)
-    local troops = workspace:FindFirstChild("Troops")
+    local troops = towersFolder()
     if not troops then return nil end
     local want = Vector3.new(pos[1], pos[2], pos[3])
     local best, bestD
@@ -892,9 +1145,19 @@ local function ser(v, depth)
     elseif ty == "number" then
         if v ~= v or v == math.huge or v == -math.huge then return { t = "num", v = tostring(v) } end
         return v
-    elseif ty == "Vector3" then return { t = "v3", v = { v.X, v.Y, v.Z } }
+    elseif ty == "Vector3" then
+        if Space.mode == "Map" and v.Magnitude > 3 then
+            local a = currentAnchor()
+            if a then local r = a:PointToObjectSpace(v) return { t = "rv3", v = { r.X, r.Y, r.Z } } end
+        end
+        return { t = "v3", v = { v.X, v.Y, v.Z } }
     elseif ty == "Vector2" then return { t = "v2", v = { v.X, v.Y } }
-    elseif ty == "CFrame" then return { t = "cf", v = { v:GetComponents() } }
+    elseif ty == "CFrame" then
+        if Space.mode == "Map" then
+            local a = currentAnchor()
+            if a then return { t = "rcf", v = { a:ToObjectSpace(v):GetComponents() } } end
+        end
+        return { t = "cf", v = { v:GetComponents() } }
     elseif ty == "Color3" then return { t = "c3", v = { v.R, v.G, v.B } }
     elseif ty == "EnumItem" then return { t = "en", v = tostring(v) }
     elseif ty == "Instance" then
@@ -902,7 +1165,7 @@ local function ser(v, depth)
         local u = unitModelOf(v)
         if u == v then
             local pv = u:GetPivot().Position
-            return { t = "unit", key = unitKeyFor(u), name = u.Name, pos = { r3(pv.X), r3(pv.Y), r3(pv.Z) } }
+            return { t = "unit", key = unitKeyFor(u), name = u.Name, pos = relPt(pv), rel = (Space.mode == "Map") or nil }
         end
         return { t = "inst", p = instPath(v), n = v.Name }
     elseif ty == "table" then
@@ -935,7 +1198,22 @@ local function deser(v)
         local ok, res = pcall(function() return Enum[en][item] end)
         return ok and res or nil
     elseif t == "lp" then return LocalPlayer
-    elseif t == "unit" then return findUnit(v.name, v.pos)
+    elseif t == "rv3" then
+        local a = currentAnchor()
+        return a and a:PointToWorldSpace(Vector3.new(v.v[1], v.v[2], v.v[3])) or nil
+    elseif t == "rcf" then
+        local a = currentAnchor()
+        local rc = cfFrom(v.v)
+        return (a and rc) and (a * rc) or nil
+    elseif t == "unit" then
+        local pos = v.pos
+        if v.rel then
+            local a = currentAnchor()
+            if not a then return nil end
+            local w = a:PointToWorldSpace(Vector3.new(pos[1], pos[2], pos[3]))
+            pos = { w.X, w.Y, w.Z }
+        end
+        return findUnit(v.name, pos)
     elseif t == "inst" then return v.p and resolvePath(v.p) or nil
     elseif t == "tbl" then
         local out = {}
@@ -954,7 +1232,9 @@ end
 local function isExcludedRemotePath(path)
     for _, seg in ipairs(path) do
         local sg = tostring(seg)
-        if sg:find("Test Remotes", 1, true) or sg == "CmdrClient" or sg == "AdminTools" then return true end
+        local lsg = sg:lower()
+        if sg:find("Test Remotes", 1, true) or sg == "CmdrClient" or sg == "AdminTools"
+            or lsg == "adminpanel" or lsg == "admin" or lsg:find("cmdr", 1, true) then return true end
     end
     return false
 end
@@ -1045,8 +1325,9 @@ local function hookRecorderSources()
     local snap = { Wave = curWave(), Money = getMoney(), State = {}, Units = {} }
     local conns = Recorder.conns
 
-    local md = ReplicatedStorage:FindFirstChild("MatchData")
+    local md = stateFolder()
     if md then
+        local wv = waveValue()
         for _, v in ipairs(md:GetChildren()) do
             if v:IsA("ValueBase") then
                 local ok, val = pcall(function() return v.Value end)
@@ -1054,7 +1335,7 @@ local function hookRecorderSources()
                     snap.State[v.Name] = val
                     conns[#conns + 1] = v.Changed:Connect(function(nv)
                         if not Recorder.active then return end
-                        if v.Name == "CurrentWave" then
+                        if v == wv then
                             Recorder.waveStart = os.clock()
                             addAction({ Kind = "Wave", Value = nv })
                         else
@@ -1066,8 +1347,8 @@ local function hookRecorderSources()
         end
     end
 
-    local lbl = resolveFrom(PlayerGui, { "Match", "MoneyFrame", "GameMoney" })
-    if lbl and lbl:IsA("TextLabel") then
+    local lbl = moneyLabel()
+    if lbl then
         conns[#conns + 1] = lbl:GetPropertyChangedSignal("Text"):Connect(function()
             if not Recorder.active then return end
             local m = getMoney()
@@ -1075,13 +1356,13 @@ local function hookRecorderSources()
         end)
     end
 
-    local troops = workspace:FindFirstChild("Troops")
+    local troops = towersFolder()
     if troops then
         for _, u in ipairs(troops:GetChildren()) do
             local okp, pv = pcall(function() return u:GetPivot().Position end)
             snap.Units[#snap.Units + 1] = {
                 Key = unitKeyFor(u), Name = u.Name,
-                Pos = okp and { r3(pv.X), r3(pv.Y), r3(pv.Z) } or nil,
+                Pos = okp and relPt(pv) or nil,
             }
             hookUnit(u)
         end
@@ -1121,15 +1402,20 @@ function Recorder.start()
     -- реальное движение). Делается ДО любых хуков, поэтому сбой хука его не ломает.
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if hrp then Recorder.lastMove = comps12(hrp.CFrame) end
+    -- пространство координат: относительно карты (если нашли якорь) или мировое
+    local anc, ancName = currentAnchor()
+    Space.mode = anc and "Map" or "World"
+    Recorder.spaceUsed, Recorder.anchorName = Space.mode, ancName
+    if hrp then Recorder.lastMove = comps12(relCF(hrp.CFrame)) end
     local cam = workspace.CurrentCamera
-    if cam then Recorder.lastCam, Recorder.lastFov = comps12(cam.CFrame), r3(cam.FieldOfView) end
+    if cam then Recorder.lastCam, Recorder.lastFov = comps12(relCF(cam.CFrame)), r3(cam.FieldOfView) end
 
     Recorder.t0 = os.clock()
     Recorder.name = name
     Recorder.active = true
     hideRayfield()
     showOverlay("REC")
+    if Space.mode ~= "Map" then overlayNote("⚠ нет якоря карты — позиции абсолютные", 5) end
     local okh, errh = pcall(hookRecorderSources)
     if not okh then warn("[BHL] hookRecorderSources:", errh) end
     -- камера пишется сразу — от неё зависят клики по карте
@@ -1212,9 +1498,10 @@ function Recorder.finish(byUi)
     stats.ClicksFallback = Recorder.skipped.err
 
     local data = newMacroData(Recorder.name)
-    local md = ReplicatedStorage:FindFirstChild("MatchData")
-    local mapId = md and md:FindFirstChild("MapId")
-    data.Map = mapId and mapId.Value or nil
+    data.Map = mapName()
+    data.GameName = GAME_NAME
+    data.Space = Recorder.spaceUsed or "World"
+    data.Anchor = Recorder.anchorName
     data.StartPosition = Recorder.startPos or Recorder.manualStart
     data.StartPositionManual = (data.StartPosition ~= nil) and true or nil -- задана вручную кнопкой POSITION
     data.Snapshot = Recorder.snapshot
@@ -1246,7 +1533,7 @@ track(RunService.Heartbeat:Connect(function()
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if hrp then
-        local c = comps12(hrp.CFrame)
+        local c = comps12(relCF(hrp.CFrame))
         if not sameComps(c, Recorder.lastMove) then
             Recorder.lastMove = c
             addAction({ Kind = "Move", CFrame = c }, true)
@@ -1254,7 +1541,7 @@ track(RunService.Heartbeat:Connect(function()
     end
     local cam = workspace.CurrentCamera
     if cam then
-        local c, fov = comps12(cam.CFrame), r3(cam.FieldOfView)
+        local c, fov = comps12(relCF(cam.CFrame)), r3(cam.FieldOfView)
         if not sameComps(c, Recorder.lastCam) or fov ~= Recorder.lastFov then
             Recorder.lastCam, Recorder.lastFov = c, fov
             addAction({ Kind = "Camera", CFrame = c, Fov = fov }, true)
@@ -1268,7 +1555,6 @@ function Recorder.addPosition()
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then notify("Position", "Персонаж не найден", 3) return end
-    local c = comps12(hrp.CFrame)
 
     if Recorder.active then
         if Recorder.startPos then
@@ -1276,6 +1562,7 @@ function Recorder.addPosition()
             return
         end
         -- единственное нажатие = позиция спавна (стартовая позиция макроса); кнопка после него пропадает
+        local c = comps12(relCF(hrp.CFrame))
         Recorder.startPos = c
         Recorder.startPosTime = nowSec()
         addAction({ Kind = "Position", Name = "Start", CFrame = c })
@@ -1286,21 +1573,33 @@ function Recorder.addPosition()
         return
     end
 
+    -- вне записи: задаём стартовую позицию выбранного макроса (в его же системе координат)
     if Recorder.saving or Replay.playing then return end
     local name = pcfg.selectedMacro
     if not name or name == "" or name == NO_MACRO then
         notify("Position", "Сначала создай и выбери макрос", 3) return
     end
+    local worldCf = hrp.CFrame
     task.spawn(function()
         local macro = loadMacro(name) or newMacroData(name)
+        local mode
+        if macro.Space ~= nil then mode = macro.Space
+        elseif type(macro.Actions) == "table" and #macro.Actions > 0 then mode = "World"
+        else mode = currentAnchor() and "Map" or "World" end
+        local cf = worldCf
+        if mode == "Map" then
+            local a = currentAnchor()
+            if not a then notify("Position", "Нет якоря карты (Route.Start) — встань в матче", 5) return end
+            cf = a:ToObjectSpace(cf)
+        end
+        local c = comps12(cf)
         macro.StartPosition = c
         macro.StartPositionManual = true
-        local md = ReplicatedStorage:FindFirstChild("MatchData")
-        local mapId = md and md:FindFirstChild("MapId")
-        if mapId then macro.Map = macro.Map or mapId.Value end
+        macro.Space = mode
+        macro.Map = macro.Map or mapName()
         local ok, err = saveMacro(name, macro)
         if ok then
-            notify("Position", ("Стартовая позиция «%s» сохранена (%.0f, %.0f, %.0f)"):format(name, c[1], c[2], c[3]), 4)
+            notify("Position", ("Стартовая позиция «%s» сохранена (%s)"):format(name, mode == "Map" and "от карты" or "абсолютная"), 4)
         else
             notify("Position", "Не удалось сохранить: " .. tostring(err), 6)
         end
@@ -1405,7 +1704,13 @@ end
 -- моего клика по земле — этот клик помечается как Place (название, позиция, цена)
 do
     task.spawn(function()
-        local troops = workspace:WaitForChild("Troops", 15)
+        local troops
+        local tw = os.clock()
+        while State.Alive and os.clock() - tw < 25 do
+            troops = towersFolder()
+            if troops then break end
+            task.wait(0.5)
+        end
         if not troops or not State.Alive then return end
         track(troops.ChildAdded:Connect(function(child)
             if not Recorder.active then return end
@@ -1419,7 +1724,7 @@ do
             task.wait(0.1)
             pcall(function()
                 local pv = child:GetPivot().Position
-                added.Pos = { r3(pv.X), r3(pv.Y), r3(pv.Z) }
+                added.Pos = relPt(pv)
                 added.Attrs, added.Values = snapAttrs(child)
                 if Recorder.active then hookUnit(child) end
                 if placeA then
@@ -1489,15 +1794,45 @@ function Replay.stop(silent)
     setStatus("Остановлено")
 end
 
+-- записанное (относительно карты) -> мировое, по текущей позиции карты в ЭТОМ матче
+local function worldCF(c)
+    local cf = cfFrom(c)
+    if not cf then return nil end
+    if Replay.space == "Map" then
+        local a = currentAnchor()
+        if not a then return nil end
+        return a * cf
+    end
+    return cf
+end
+local function worldPt(arr)
+    if type(arr) ~= "table" then return nil end
+    local v = Vector3.new(arr[1], arr[2], arr[3])
+    if Replay.space == "Map" then
+        local a = currentAnchor()
+        if not a then return nil end
+        return a:PointToWorldSpace(v)
+    end
+    return v
+end
+local function worldVec(arr)
+    if type(arr) ~= "table" then return Vector3.zero end
+    local v = Vector3.new(arr[1], arr[2], arr[3])
+    if Replay.space == "Map" then
+        local a = currentAnchor()
+        if a then return a:VectorToWorldSpace(v) end
+    end
+    return v
+end
+
 -- Куда кликнуть на ЭТОМ экране
 local function resolveClick(a)
-    -- тот же размер окна: повторяем точку записи
-    if Replay.sameView and a.Rx and a.Ry then return toScreen(a.Rx, a.Ry) end
-
     local off = Vector2.new(0, cfg.clickOffsetY or 0)
 
     -- 1) кнопка интерфейса (Skip / Vote / Upgrade / Target / Slot ...)
     if a.Gui then
+        -- окно того же размера: интерфейс стоит там же, повторяем точку записи
+        if Replay.sameView and a.Rx and a.Ry then return toScreen(a.Rx, a.Ry) end
         local obj = resolveFrom(PlayerGui, a.Gui)
         if obj and obj:IsA("GuiObject") and isShown(obj) then
             local ox = a.Go and a.Go[1] or 0.5
@@ -1509,13 +1844,12 @@ local function resolveClick(a)
     end
 
     local cam = workspace.CurrentCamera
-    if not cam then return nil end
 
-    -- 2) юнит: ищем заново рядом с записанной позицией
-    if a.UnitPos then
-        local troops = workspace:FindFirstChild("Troops")
-        if troops then
-            local want = Vector3.new(a.UnitPos[1], a.UnitPos[2], a.UnitPos[3])
+    -- 2) юнит: ищем заново рядом с записанной позицией (с учётом того, где карта в этом матче)
+    if cam and a.UnitPos then
+        local troops = towersFolder()
+        local want = worldPt(a.UnitPos)
+        if troops and want then
             local best, bestD
             for _, m in ipairs(troops:GetChildren()) do
                 local okp, pv = pcall(function() return m:GetPivot().Position end)
@@ -1527,17 +1861,20 @@ local function resolveClick(a)
                 end
             end
             if best then
-                local o = a.Off and Vector3.new(a.Off[1], a.Off[2], a.Off[3]) or Vector3.zero
-                local v, on = cam:WorldToViewportPoint(best + o)
+                local v, on = cam:WorldToViewportPoint(best + worldVec(a.Off))
                 if on and v.Z > 0 then return Vector2.new(v.X, v.Y) + off end
             end
         end
     end
 
-    -- 3) точка в мире (постановка юнита и т.п.)
-    if a.Pos then
-        local v, on = cam:WorldToViewportPoint(Vector3.new(a.Pos[1], a.Pos[2], a.Pos[3]))
-        if on and v.Z > 0 then return Vector2.new(v.X, v.Y) + off end
+    -- 3) точка в мире (постановка юнита и т.п.): проецируем её через ТЕКУЩУЮ камеру,
+    --    поэтому клик попадает в то же место карты, даже если карта стоит в другом месте мира
+    if cam and a.Pos then
+        local wp = worldPt(a.Pos)
+        if wp then
+            local v, on = cam:WorldToViewportPoint(wp)
+            if on and v.Z > 0 then return Vector2.new(v.X, v.Y) + off end
+        end
     end
 
     if a.Rx and a.Ry then return toScreen(a.Rx, a.Ry) end
@@ -1688,14 +2025,14 @@ local function runEntry(e)
     local a, f = e.a, e.f
     if f == "Position" then
         if not Replay.moveEnabled then return end
-        local cf = cfFrom(a.CFrame)
+        local cf = worldCF(a.CFrame)
         if not cf or cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
         Replay.moveCF, Replay.moved = cf, true
         snapTo(cf) -- телепорт в записанную позицию ровно в её секунду по макросу
         print(("[BHL] Position «%s» на %.2f с → телепорт (%.0f, %.0f, %.0f)"):format(tostring(a.Name), a.Time or 0, cf.Position.X, cf.Position.Y, cf.Position.Z))
     elseif f == "Move" then
         if not Replay.moveEnabled then return end
-        local cf = cfFrom(a.CFrame)
+        local cf = worldCF(a.CFrame)
         -- не отправляем в пустоту / под карту
         if not cf or cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
         -- путь движения: персонаж идёт за ним (followMove). Телепортов отсюда нет —
@@ -1756,6 +2093,12 @@ function Replay.start(name)
         notify("Macros", "Макрос пуст или в старом формате — запиши заново", 4) return
     end
 
+    local mg = macro.Game
+    if mg == "LegacyTD" then mg = "LTTD" end
+    if mg and mg ~= GAME_KEY then
+        notify("Macros", "Макрос записан для другой игры (" .. tostring(mg) .. ")", 4) return
+    end
+
     local remoteMode = (cfg.clickMode == "Remote")
     if remoteMode then
         local has = false
@@ -1774,15 +2117,17 @@ function Replay.start(name)
     Replay.sameView = (mv and math.abs((mv.X or 0) - vp.X) <= 2 and math.abs((mv.Y or 0) - vp.Y) <= 2) and true or false
     Replay.cross = (macro.Device ~= nil and macro.Device ~= (pcMode() and "PC" or "Mobile"))
     Replay.cal = Vector2.new(0, 0)
+    Replay.space = macro.Space or "World"
 
     local tl = buildTimeline(macro.Actions, remoteMode)
     if #tl == 0 then notify("Macros", "В макросе нет исполняемых действий", 3) return end
 
     -- движение отключаем, если макрос записан на другой карте (иначе персонаж окажется за картой / упадёт)
-    local mdata = ReplicatedStorage:FindFirstChild("MatchData")
-    local mapV = mdata and mdata:FindFirstChild("MapId")
-    local curMap = mapV and mapV.Value
+    local curMap = mapName()
     Replay.noMove = (not inMatch()) or (macro.Map ~= nil and curMap ~= nil and macro.Map ~= curMap)
+    if Replay.space == "Map" and not currentAnchor() then
+        Replay.noMove = true -- не нашли точку карты, от которой записаны координаты
+    end
     if Replay.noMove then
         notify("Macros", ("Движение отключено: карта макроса «%s», сейчас «%s»"):format(tostring(macro.Map), tostring(curMap)), 5)
     end
@@ -1803,7 +2148,7 @@ function Replay.start(name)
     hideRayfield()      -- после playing = true, иначе «сторож» сразу завершится
     showOverlay("PLAY")
     if Replay.noMove then
-        overlayNote("⚠ другая карта — без телепорта", 6)
+        overlayNote(Replay.space == "Map" and not currentAnchor() and "⚠ не найдена точка карты — без телепорта" or "⚠ другая карта — без телепорта", 6)
     elseif not macro.StartPosition then
         overlayNote("⚠ в макросе нет спавна — без телепорта", 6)
     end
@@ -1818,7 +2163,7 @@ function Replay.start(name)
 
         -- стартовая позиция макроса: телепортируемся туда и идём дальше
         if macro.StartPosition and Replay.moveEnabled then
-            local cf = cfFrom(macro.StartPosition)
+            local cf = worldCF(macro.StartPosition)
             if cf and cf.Position.Y >= workspace.FallenPartsDestroyHeight + 30 then
                 if snapTo(cf) then
                     Replay.moveCF, Replay.moved = cf, true
@@ -1865,8 +2210,14 @@ function Replay.start(name)
                 if not c then return end
                 local tnow = os.clock() - Replay.t0
                 while camT[ci + 1] and camT[ci + 1] <= tnow do ci = ci + 1 end
+                local ccf = camC[ci]
+                if Replay.space == "Map" then
+                    local an = currentAnchor()
+                    if not an then return end
+                    ccf = an * ccf
+                end
                 c.CameraType = Enum.CameraType.Scriptable
-                c.CFrame = camC[ci]
+                c.CFrame = ccf
                 if camF[ci] then c.FieldOfView = camF[ci] end
             end)
         end
@@ -2036,6 +2387,12 @@ local function tryAutoPlay(reason)
     local name = pcfg.selectedMacro
     if not name or name == "" or name == NO_MACRO then return end
     if Recorder.active or Recorder.armed or Recorder.saving then return end
+    -- карта в новом матче может ещё грузиться: ждём точку карты (до 8 сек), иначе позиции не пересчитать
+    local waited = 0
+    while State.Alive and not currentAnchor() and waited < 8 do
+        task.wait(0.5)
+        waited = waited + 0.5
+    end
     if os.clock() - lastAutoStart < 15 then return end
     if Replay.playing then
         if reason ~= "new match" then return end
@@ -2051,18 +2408,18 @@ do
         local t0 = os.clock()
         while State.Alive and os.clock() - t0 < 25 do
             local ch = LocalPlayer.Character
-            if ch and ch:FindFirstChild("HumanoidRootPart") and ReplicatedStorage:FindFirstChild("MatchData") then break end
+            if ch and ch:FindFirstChild("HumanoidRootPart") and towersFolder() and waveValue() then break end
             task.wait(0.25)
         end
         local rest = 5 - (os.clock() - t0)
         if rest > 0 then task.wait(rest) end
         tryAutoPlay("load")
 
-        local lastMD = ReplicatedStorage:FindFirstChild("MatchData")
+        local lastMD = waveValue()
         local lastWave = curWave()
         while State.Alive do
             task.wait(1)
-            local md = ReplicatedStorage:FindFirstChild("MatchData")
+            local md = waveValue()
             local w = curWave()
             if (md and md ~= lastMD) or (w == 1 and lastWave > 1) then
                 task.wait(5)
@@ -2095,7 +2452,7 @@ task.spawn(function()
         if ok and lib then Rayfield = lib break end
     end
     if not Rayfield or not State.Alive then
-        warn("[BlackHoleHub_LTTD] Rayfield не загрузился (скрипт работает по F8 / F5)")
+        warn("[BlackHoleHub_Macros_TD] Rayfield не загрузился (скрипт работает по F8 / F5)")
         return
     end
 
@@ -2123,8 +2480,8 @@ task.spawn(function()
     end)
 
     local Window = Rayfield:CreateWindow({
-        Name = "BlackHoleHub_LTTD by ART1XL1S",
-        LoadingTitle = "BlackHoleHub_LTTD",
+        Name = "BlackHoleHub_Macros_TD by ART1XL1S",
+        LoadingTitle = "BlackHoleHub_Macros_TD",
         LoadingSubtitle = "by ART1XL1S",
         ConfigurationSaving = { Enabled = false },
         Discord = { Enabled = false },
@@ -2276,6 +2633,7 @@ task.spawn(function()
         Name = "Click markers (точки кликов)", CurrentValue = cfg.showMarkers,
         Callback = function(v) cfg.showMarkers = v saveAll() end,
     })
+    SettingsTab:CreateLabel("Игра: " .. GAME_NAME .. (PROFILE and "" or " (автоопределение)"))
     SettingsTab:CreateSlider({
         Name = "Калибровка Y кликов (px)", Range = { -60, 60 }, Increment = 1, Suffix = " px",
         CurrentValue = math.clamp(cfg.clickOffsetY or 0, -60, 60),
@@ -2284,5 +2642,5 @@ task.spawn(function()
 
     refreshMacros()
     if Replay.playing or Recorder.active then task.defer(hideRayfield) end -- UI создался уже во время записи/запуска
-    notify("BlackHoleHub_LTTD", "by ART1XL1S — загружено", 2)
+    notify("BlackHoleHub_Macros_TD", "by ART1XL1S — " .. GAME_NAME, 3)
 end)
