@@ -716,12 +716,32 @@ local function currentAnchor()
         local cf, nm = take(resolveFrom(workspace, cfg.anchorPath), "manual")
         if cf then return cf, nm end
     end
-    -- 3) известные имена (профиль игры и общий список)
+    -- 3) игра сама указывает точку спавна: ObjectValue Spawn / Start в ReplicatedStorage (у OFNTD Values.Spawn)
+    do
+        local want = { spawn = true, start = true, spawnpoint = true, startpoint = true }
+        local holders = { ReplicatedStorage }
+        for _, n in ipairs(merged("state")) do
+            local f = ReplicatedStorage:FindFirstChild(n)
+            if f then holders[#holders + 1] = f end
+        end
+        for _, h in ipairs(holders) do
+            for _, ch in ipairs(h:GetChildren()) do
+                if ch:IsA("ObjectValue") and want[ch.Name:lower()] then
+                    local v = ch.Value
+                    if v and v:IsDescendantOf(workspace) and not (v:IsA("BasePart") and not v.Anchored) then
+                        local cf, nm = take(v, "game")
+                        if cf then return cf, nm end
+                    end
+                end
+            end
+        end
+    end
+    -- 4) известные имена (профиль игры и общий список)
     for _, path in ipairs(merged("anchors")) do
         local cf, nm = take(resolveFrom(workspace, path), "named")
         if cf then return cf, nm end
     end
-    -- 4) автопоиск по названиям и структуре карты
+    -- 5) автопоиск по названиям и структуре карты
     local list, weak = scanAnchors(false)
     for _, c in ipairs(list) do
         if c.inst.Parent then
@@ -729,14 +749,14 @@ local function currentAnchor()
             if cf then return cf, nm end
         end
     end
-    -- 5) корневые Spawn / SpawnLocation: могут стоять на месте (поэтому почти последний вариант)
+    -- 6) корневые Spawn / SpawnLocation: могут стоять на месте (поэтому почти последний вариант)
     for _, path in ipairs(GENERIC.anchorsLast) do
         local inst = resolveFrom(workspace, path)
         if inst and inst:IsA("BasePart") and not inst.Anchored then inst = nil end
         local cf, nm = take(inst, "root")
         if cf then return cf, nm end
     end
-    -- 6) самая большая деталь карты
+    -- 7) самая большая деталь карты
     if weak and weak.inst.Parent then
         local cf, nm = take(weak.inst, "weak")
         if cf then return cf, nm end
@@ -752,7 +772,7 @@ mapSigFn = function()
     local root = workspace:FindFirstChild(anchorPath[1])
     if not root then return nil end
     local cnt = 0
-    for _, ch in ipairs(root:GetChildren()) do cnt = cnt + 1 + #ch:GetChildren() end
+    cnt = #root:GetChildren() -- только верхний уровень: глубже число объектов меняется по ходу матча
     local sz = anchorPart:IsA("BasePart") and anchorPart.Size or Vector3.zero
     return ("sig:%s:%d:%.1f,%.1f,%.1f"):format(table.concat(anchorPath, "."), cnt, sz.X, sz.Y, sz.Z)
 end
@@ -764,7 +784,7 @@ local function resetAnchor(path)
 end
 
 local function anchorQualityText(q)
-    return ({ macro = "из макроса", manual = "вручную", named = "по имени", scan = "автопоиск",
+    return ({ macro = "из макроса", manual = "вручную", game = "указано игрой", named = "по имени", scan = "автопоиск",
               root = "корневой Spawn (может стоять на месте!)", weak = "по размеру детали (ненадёжно)" })[q or ""] or "нет"
 end
 
