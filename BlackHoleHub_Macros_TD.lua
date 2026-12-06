@@ -14,6 +14,13 @@
     Телефон: кнопки Record / Play, на плашке REC — синяя кнопка POSITION
 
     Для Auto Execute: SELF_URL (raw-ссылка на этот файл) ИЛИ файл BlackHoleHub_Macros_TD/BlackHoleHub_Macros_TD.lua
+
+    ЯКОРЬ КАРТЫ: карта в каждом матче появляется в другом месте мира, поэтому всё пишется относительно
+    детали самой карты. Порядок поиска: якорь из макроса → выбранный вручную (Settings → Anchor) → известные
+    имена → автопоиск (Start / Spawn / Waypoint / Path и цифровые точки пути) → корневой Spawn → самая большая
+    деталь. Какой якорь взят — видно в консоли (F9) и в Settings → Anchor.
+    ВАЖНО: макросы, записанные БЕЗ якоря («абсолютные позиции»), на другой позиции карты работать не будут — перезапиши.
+    Папка башен, волна и деньги в незнакомых играх ищутся сами; папка башен ещё и обучается по первой постановке при записи.
 ]]
 
 local SELF_URL = "https://raw.githubusercontent.com/ArtCommunityExploitRB/BlackHoleHub_Macros_TD/refs/heads/main/BlackHoleHub_Macros_TD.lua"
@@ -27,6 +34,7 @@ end
 local State = { Alive = true, Conns = {} }
 genv.BHL_TD = State
 local function track(c) State.Conns[#State.Conns + 1] = c return c end
+local cfg -- настройки: объявлены заранее, чтобы их видели функции поиска ниже (заполняются в разделе «Файлы»)
 
 ---------------------------------------------------------------------
 -- Сервисы
@@ -87,16 +95,21 @@ local PROFILES = {
 
 -- то, что ищем в играх без профиля
 local GENERIC = {
-    towers  = { "Troops", "Towers", "Units", "Tower", "Defenders", "PlacedTowers", "Allies" },
+    towers  = { "Troops", "Towers", "Units", "Tower", "Defenders", "PlacedTowers", "Allies", "PlacedUnits", "Placed" },
     wave    = { { "MatchData", "CurrentWave" }, { "Values", "Wave" }, { "GameValues", "Wave" }, { "GameData", "Wave" },
-                { "GameData", "CurrentWave" }, { "Wave" }, { "CurrentWave" } },
-    state   = { "MatchData", "Values", "GameData", "GameValues", "Match", "Game" },
+                { "GameData", "CurrentWave" }, { "State", "Wave" }, { "GameState", "Wave" }, { "Game", "Wave" },
+                { "Match", "Wave" }, { "Stats", "Wave" }, { "Info", "Wave" }, { "Wave" }, { "CurrentWave" } },
+    state   = { "MatchData", "Values", "GameData", "GameValues", "State", "GameState", "Match", "Game" },
     money   = { { "Match", "MoneyFrame", "GameMoney" }, { "Top", "Money" }, { "HUD", "Money" }, { "MainGui", "Money" },
                 { "Main", "Money" }, { "GUI", "Money" } },
     mapId   = { { "MatchData", "MapId" }, { "Values", "MapId" }, { "Values", "Map" }, { "Values", "MapName" },
-                { "GameData", "Map" } },
-    anchors = { { "Route", "Start" }, { "Map", "Spawn" }, { "Map", "PathPart" }, { "Path", "Start" }, { "Paths", "Start" },
-                { "Waypoints", "Start" }, { "Waypoints", "1" }, { "Ground", "Map Base" }, { "Spawn" }, { "SpawnLocation" } },
+                { "GameData", "Map" }, { "State", "Map" }, { "GameState", "Map" } },
+    -- имена ВНУТРИ карты. Корневые Spawn / SpawnLocation сюда НЕ входят: в лобби / на базе они стоят на месте
+    -- и не двигаются вместе с картой, из-за этого координаты «уезжали» (они в anchorsLast — самый последний вариант)
+    anchors = { { "Route", "Start" }, { "Map", "Spawn" }, { "Map", "PathPart" }, { "Map", "Start" }, { "Map", "Waypoints", "1" },
+                { "Map", "Path", "1" }, { "Map", "Route", "Start" }, { "Path", "Start" }, { "Paths", "Start" },
+                { "Waypoints", "Start" }, { "Waypoints", "1" }, { "Ground", "Map Base" } },
+    anchorsLast = { { "Spawn" }, { "SpawnLocation" } },
     ghosts  = { "PlacingModels", "Placement", "Ghosts", "Preview", "TowerHelpers", "Enemies", "Attackers", "Mobs" },
 }
 
@@ -117,6 +130,36 @@ end
 
 local cache = {}
 
+-- путь вида { "Map", "Spawn" } -> Instance от корня (workspace / ReplicatedStorage ...)
+local function splitPath(str)
+    local out = {}
+    for part in tostring(str or ""):gmatch("[^%.]+") do out[#out + 1] = part end
+    return out
+end
+
+local function learnedFor(field)
+    local l = cfg and cfg.learned and cfg.learned[GAME_KEY]
+    return l and l[field] or nil
+end
+
+-- имена, по которым папка с башнями ЗА ПРЕДЕЛАМИ списка тоже находится (Toilet TD и другие)
+GENERIC.towerWords = { "tower", "troop", "unit", "defender", "toilet", "placed", "turret", "hero", "character" }
+GENERIC.notTower = { "enemy", "enemies", "mob", "npc", "attacker", "helper", "visual", "ghost", "preview", "placing",
+                      "projectile", "bullet", "effect", "map", "lobby", "player", "camera", "terrain" }
+
+local function looksLikeTowers(inst)
+    if not (inst:IsA("Folder") or inst:IsA("Model")) then return false end
+    local ln = inst.Name:lower()
+    for _, bad in ipairs(GENERIC.notTower) do if ln:find(bad, 1, true) then return false end end
+    for _, w in ipairs(GENERIC.towerWords) do
+        if ln:find(w, 1, true) then
+            if w == "character" and inst:FindFirstChildOfClass("Humanoid") then return false end
+            return true
+        end
+    end
+    return false
+end
+
 local function towersFolder()
     local c = cache.towers
     if c and c.Parent then return c end
@@ -124,6 +167,31 @@ local function towersFolder()
     for _, n in ipairs(merged("towers")) do
         local f = workspace:FindFirstChild(n)
         if f then cache.towers = f return f end
+    end
+    -- папка, найденная при прошлой записи (автообучение)
+    local lp = learnedFor("towers")
+    if type(lp) == "table" then
+        local f = resolveFrom(workspace, lp)
+        if f then cache.towers = f return f end
+    end
+    -- эвристика по названию: корень workspace и один уровень вглубь (не чаще раза в 3 сек)
+    if os.clock() - (cache.towersScanAt or -10) > 3 then
+        cache.towersScanAt = os.clock()
+        local found
+        for _, ch in ipairs(workspace:GetChildren()) do
+            if looksLikeTowers(ch) then found = ch break end
+        end
+        if not found then
+            for _, ch in ipairs(workspace:GetChildren()) do
+                if (ch:IsA("Folder") or ch:IsA("Model")) and not ch:FindFirstChildOfClass("Humanoid") then
+                    for _, ch2 in ipairs(ch:GetChildren()) do
+                        if looksLikeTowers(ch2) then found = ch2 break end
+                    end
+                end
+                if found then break end
+            end
+        end
+        if found then cache.towers = found return found end
     end
     return nil
 end
@@ -152,9 +220,37 @@ local function waveValue()
     return nil
 end
 
+-- запасной вариант, если значения волны нет: надпись «Wave 5» / «5/30» на экране
+local function waveLabel()
+    local l = cache.waveLabel
+    if l and l.Parent then return l end
+    cache.waveLabel = nil
+    if os.clock() - (cache.waveLabelAt or -10) < 4 then return nil end
+    cache.waveLabelAt = os.clock()
+    local n = 0
+    for _, d in ipairs(PlayerGui:GetDescendants()) do
+        n = n + 1
+        if n > 8000 then break end
+        if d:IsA("TextLabel") and d.Name:sub(1, 4) ~= "BHL_" then
+            local t = d.Text
+            if type(t) == "string" and #t < 40 and (t:lower():match("wave[^%d]*%d+") or (d.Name:lower() == "wave" and t:match("^%s*%d+"))) then
+                cache.waveLabel = d
+                return d
+            end
+        end
+    end
+    return nil
+end
+
 local function curWave()
     local v = waveValue()
-    if not v then return 0 end
+    if not v then
+        local l = waveLabel()
+        if not l then return 0 end
+        local okl, txt = pcall(function() return l.Text end)
+        local num = okl and tostring(txt):match("%d+")
+        return tonumber(num) or 0
+    end
     local ok, x = pcall(function() return v.Value end)
     if not ok then return 0 end
     return tonumber(x) or 0
@@ -169,6 +265,7 @@ local function stateFolder()
     return nil
 end
 
+local mapSigFn -- «отпечаток» карты, если в игре нет значения с её названием (задаётся ниже, после поиска якоря)
 local function mapName()
     for _, path in ipairs(merged("mapId")) do
         local v = resolveFrom(ReplicatedStorage, path)
@@ -177,13 +274,14 @@ local function mapName()
             if ok and x ~= nil and tostring(x) ~= "" then return tostring(x) end
         end
     end
+    if mapSigFn then return mapSigFn() end
     return nil
 end
 
 -- «матч» = есть папка башен и значение волны (или PlaceId матча из профиля)
 local function inMatch()
     if PROFILE and PROFILE.match and PROFILE.match[game.PlaceId] then return true end
-    return towersFolder() ~= nil and waveValue() ~= nil
+    return towersFolder() ~= nil and (waveValue() ~= nil or waveLabel() ~= nil)
 end
 
 -- папки, которые нельзя учитывать при луче от курсора (призрак постановки, враги, эффекты)
@@ -231,6 +329,18 @@ local function moneyLabel()
                 end
             end
         end
+        -- имя не подсказало: берём ВЕРХНЮЮ видимую надпись вида «$800» (цены в хотбаре снизу не подходят)
+        local best, bestY
+        n = 0
+        for _, d in ipairs(PlayerGui:GetDescendants()) do
+            n = n + 1
+            if n > 8000 then break end
+            if d:IsA("TextLabel") and d.Name:sub(1, 4) ~= "BHL_" and d.Visible and d.Text:sub(1, 1) == "$" and parseMoneyText(d.Text) then
+                local y = d.AbsolutePosition.Y
+                if d.AbsoluteSize.Y > 0 and (not bestY or y < bestY) then best, bestY = d, y end
+            end
+        end
+        if best then cache.money = best return best end
     end
     return nil
 end
@@ -323,7 +433,7 @@ end
 
 local NO_MACRO = "(нет макросов)"
 
-local cfg = mergeDefaults(readJson(SETTINGS_FILE, {}), {
+cfg = mergeDefaults(readJson(SETTINGS_FILE, {}), {
     antiAfk      = true,
     autoExecute  = false,
     clickMode    = "Roblox", -- "Roblox" (внутри игры) | "Human" (реальный курсор ПК)
@@ -442,7 +552,8 @@ end
 -- ЯКОРЬ КАРТЫ. Карта в каждом матче появляется в СЛУЧАЙНОМ месте мира, поэтому абсолютные
 -- координаты из прошлого матча указывают мимо. Все позиции (спавн, путь, камера, точки кликов,
 -- юниты) хранятся относительно точки самой карты и при повторе пересчитываются в мировые.
-local anchorPart, anchorName
+local anchorPart, anchorName, anchorPath, anchorQuality
+local AnchorPref = { path = nil } -- якорь, записанный в макросе: при повторе ищем именно его
 local function anchorCFOf(inst)
     if inst:IsA("BasePart") then return inst.CFrame end
     if inst:IsA("Model") then
@@ -451,22 +562,217 @@ local function anchorCFOf(inst)
     end
     return nil
 end
-local function currentAnchor()
-    if anchorPart and anchorPart.Parent then
-        local cf = anchorCFOf(anchorPart)
-        if cf then return cf, anchorName end
+
+-- путь от workspace до объекта: { "Map", "Spawn" }
+local function pathFromWorkspace(inst)
+    local p, cur = {}, inst
+    while cur and cur ~= workspace do
+        table.insert(p, 1, cur.Name)
+        cur = cur.Parent
     end
-    anchorPart, anchorName = nil, nil
-    for _, path in ipairs(merged("anchors")) do
-        local inst = resolveFrom(workspace, path)
-        if inst and (inst:IsA("BasePart") or inst:IsA("Model")) then
-            local cf = anchorCFOf(inst)
-            if cf then
-                anchorPart, anchorName = inst, table.concat(path, ".")
-                return cf, anchorName
+    if cur ~= workspace then return nil end
+    return p
+end
+
+-- НЕ якорь: персонажи, враги, башни, призраки постановки, камера, террейн
+local function anchorExcluded(inst)
+    local troops = towersFolder()
+    local ghosts = ghostFolders()
+    local cur, depth = inst, 0
+    while cur and cur ~= workspace and depth < 24 do
+        depth = depth + 1
+        if cur == troops or cur == workspace.CurrentCamera or cur == workspace.Terrain then return true end
+        for _, g in ipairs(ghosts) do if cur == g then return true end end
+        if cur:IsA("Model") and cur:FindFirstChildOfClass("Humanoid") then return true end
+        local ln = cur.Name:lower()
+        if ln:find("lobby", 1, true) or ln:find("elevator", 1, true) or ln:find("portal", 1, true) then return true end
+        cur = cur.Parent
+    end
+    return false
+end
+
+GENERIC.mapWords = { "map", "path", "route", "waypoint", "lane", "track", "arena", "level", "stage", "battlefield" }
+
+-- оценка детали как «точки карты»: чем выше, тем лучше подходит в якорь
+local function anchorScore(part, numericSiblings)
+    local ln = part.Name:lower()
+    local sc = 0
+    if ln == "start" or ln == "spawn" or ln == "spawnlocation" or ln == "enemyspawn" or ln == "begin"
+        or ln == "startpoint" or ln == "spawnpoint" or ln == "entrance" or ln == "start1" then
+        sc = sc + 100
+    elseif ln:find("start", 1, true) or ln:find("spawn", 1, true) then
+        sc = sc + 60
+    end
+    if ln:find("waypoint", 1, true) or ln == "pathpart" or ln:find("^node") or ln:find("^point") or ln:find("checkpoint", 1, true) then
+        sc = sc + 50
+    end
+    local num = tonumber(ln)
+    if num and numericSiblings and numericSiblings >= 3 then sc = sc + 45 - math.min(num, 30) * 0.1 end
+    if ln:find("path", 1, true) or ln:find("route", 1, true) or ln:find("track", 1, true) or ln:find("lane", 1, true) then
+        sc = sc + 30
+    end
+    if sc <= 0 then return 0 end
+    local bonus, cur, d = 0, part.Parent, 0
+    while cur and cur ~= workspace and d < 4 do
+        local pn = cur.Name:lower()
+        for _, w in ipairs(GENERIC.mapWords) do
+            if pn:find(w, 1, true) then bonus = bonus + 15 break end
+        end
+        cur = cur.Parent
+        d = d + 1
+    end
+    sc = sc + math.min(bonus, 30)
+    if part.Parent == workspace then sc = sc - 40 end -- прямо в корне мира: часто стоит на месте
+    return sc
+end
+
+-- Сканируем мир и возвращаем список кандидатов { inst, score, path }
+-- (не чаще раза в 2 сек; при пустом результате тоже запоминаем, чтобы не сканировать каждый кадр)
+local anchorScan = { at = -10, list = {}, weak = nil }
+local function scanAnchors(force)
+    if not force and os.clock() - anchorScan.at < 2 then return anchorScan.list, anchorScan.weak end
+    anchorScan.at = os.clock()
+    local list, weak, weakVol = {}, nil, 0
+    local numericCount = {}
+    local n = 0
+    local all = workspace:GetDescendants()
+    for _, d in ipairs(all) do
+        n = n + 1
+        if n > 25000 then break end
+        if d:IsA("BasePart") and d.Parent and tonumber(d.Name) then
+            numericCount[d.Parent] = (numericCount[d.Parent] or 0) + 1
+        end
+    end
+    n = 0
+    for _, d in ipairs(all) do
+        n = n + 1
+        if n > 25000 then break end
+        if d:IsA("BasePart") and d.Anchored and not d:IsA("Terrain") then
+            local sc = anchorScore(d, numericCount[d.Parent])
+            if sc >= 45 then
+                if not anchorExcluded(d) then
+                    local p = pathFromWorkspace(d)
+                    if p then list[#list + 1] = { inst = d, score = sc, path = p, key = table.concat(p, "/") } end
+                end
+            elseif d.CanCollide and d.Parent ~= workspace then
+                -- запасной вариант без имён: самая большая закреплённая деталь (основание карты)
+                local sz = d.Size
+                local vol = sz.X * sz.Y * sz.Z
+                local ln = d.Name:lower()
+                if vol > weakVol and math.max(sz.X, sz.Y, sz.Z) < 1500 and not ln:find("baseplate", 1, true)
+                    and not ln:find("sky", 1, true) and not anchorExcluded(d) then
+                    local p = pathFromWorkspace(d)
+                    if p then weak, weakVol = { inst = d, score = 0, path = p, key = table.concat(p, "/") }, vol end
+                end
             end
         end
     end
+    table.sort(list, function(x, y)
+        if x.score ~= y.score then return x.score > y.score end
+        if #x.path ~= #y.path then return #x.path < #y.path end
+        return x.key < y.key
+    end)
+    anchorScan.list, anchorScan.weak = list, weak
+    return list, weak
+end
+
+local function pathValid(p)
+    return type(p) == "table" and #p > 0
+end
+
+AnchorPref.locked = function() return false end -- переопределяется ниже: во время записи / повтора якорь менять нельзя
+AnchorPref.upgradeAt = 0
+
+local function currentAnchor()
+    if anchorPart and anchorPart.Parent then
+        -- слабый якорь (корневой Spawn / самая большая деталь) пересматриваем раз в 3 сек: вдруг уже загрузилась настоящая карта
+        local weakQ = (anchorQuality == "root" or anchorQuality == "weak")
+        if not weakQ or os.clock() - AnchorPref.upgradeAt < 3 or AnchorPref.locked() then
+            local cf = anchorCFOf(anchorPart)
+            if cf then return cf, anchorName end
+        else
+            AnchorPref.upgradeAt = os.clock()
+        end
+    end
+    anchorPart, anchorName, anchorPath, anchorQuality = nil, nil, nil, nil
+
+    local function take(inst, quality)
+        if not inst or not (inst:IsA("BasePart") or inst:IsA("Model")) then return nil end
+        local cf = anchorCFOf(inst)
+        if not cf then return nil end
+        anchorPart, anchorQuality = inst, quality
+        anchorPath = pathFromWorkspace(inst)
+        anchorName = anchorPath and table.concat(anchorPath, ".") or inst.Name
+        return cf, anchorName
+    end
+
+    -- 1) якорь, записанный в макросе (при повторе)
+    if pathValid(AnchorPref.path) then
+        local cf, nm = take(resolveFrom(workspace, AnchorPref.path), "macro")
+        if cf then return cf, nm end
+    end
+    -- 2) якорь, выбранный вручную (Settings → Anchor)
+    if pathValid(cfg.anchorPath) then
+        local cf, nm = take(resolveFrom(workspace, cfg.anchorPath), "manual")
+        if cf then return cf, nm end
+    end
+    -- 3) известные имена (профиль игры и общий список)
+    for _, path in ipairs(merged("anchors")) do
+        local cf, nm = take(resolveFrom(workspace, path), "named")
+        if cf then return cf, nm end
+    end
+    -- 4) автопоиск по названиям и структуре карты
+    local list, weak = scanAnchors(false)
+    for _, c in ipairs(list) do
+        if c.inst.Parent then
+            local cf, nm = take(c.inst, "scan")
+            if cf then return cf, nm end
+        end
+    end
+    -- 5) корневые Spawn / SpawnLocation: могут стоять на месте (поэтому почти последний вариант)
+    for _, path in ipairs(GENERIC.anchorsLast) do
+        local inst = resolveFrom(workspace, path)
+        if inst and inst:IsA("BasePart") and not inst.Anchored then inst = nil end
+        local cf, nm = take(inst, "root")
+        if cf then return cf, nm end
+    end
+    -- 6) самая большая деталь карты
+    if weak and weak.inst.Parent then
+        local cf, nm = take(weak.inst, "weak")
+        if cf then return cf, nm end
+    end
+    return nil
+end
+
+-- сбросить выбранный якорь (смена макроса / начало записи): path = якорь из макроса или nil
+-- отпечаток карты: корень якоря + число объектов в его папках + размер якоря. У разных карт он разный,
+-- поэтому макрос от одной карты не запустит движение на другой
+mapSigFn = function()
+    if not currentAnchor() or not anchorPart or not anchorPath then return nil end
+    local root = workspace:FindFirstChild(anchorPath[1])
+    if not root then return nil end
+    local cnt = 0
+    for _, ch in ipairs(root:GetChildren()) do cnt = cnt + 1 + #ch:GetChildren() end
+    local sz = anchorPart:IsA("BasePart") and anchorPart.Size or Vector3.zero
+    return ("sig:%s:%d:%.1f,%.1f,%.1f"):format(table.concat(anchorPath, "."), cnt, sz.X, sz.Y, sz.Z)
+end
+
+local function resetAnchor(path)
+    AnchorPref.path = pathValid(path) and path or nil
+    anchorPart, anchorName, anchorPath, anchorQuality = nil, nil, nil, nil
+    anchorScan.at = -10
+end
+
+local function anchorQualityText(q)
+    return ({ macro = "из макроса", manual = "вручную", named = "по имени", scan = "автопоиск",
+              root = "корневой Spawn (может стоять на месте!)", weak = "по размеру детали (ненадёжно)" })[q or ""] or "нет"
+end
+
+-- якорь макроса из файла (в старых макросах был только текст «Map.Spawn»)
+local function macroAnchorPath(macro)
+    if type(macro) ~= "table" then return nil end
+    if pathValid(macro.AnchorPath) then return macro.AnchorPath end
+    if type(macro.Anchor) == "string" and macro.Anchor ~= "" then return splitPath(macro.Anchor) end
     return nil
 end
 
@@ -722,7 +1028,8 @@ local function classifyGui(path)
     local s = table.concat(path, "/"):lower()
     if s:find("autoskip", 1, true) then return "AutoSkip" end
     if s:find("skip", 1, true) then return "Skip" end
-    if s:find("vote", 1, true) or s:find("modifier", 1, true) or s:find("difficulty", 1, true) then return "Vote" end
+    if s:find("vote", 1, true) or s:find("modif", 1, true) or s:find("difficulty", 1, true) or s:find("mutator", 1, true)
+        or s:find("choose", 1, true) or s:find("perk", 1, true) or s:find("boon", 1, true) or s:find("curse", 1, true) then return "Vote" end
     if s:find("playagain", 1, true) or s:find("replay", 1, true) or s:find("retry", 1, true) or s:find("again", 1, true) then return "PlayAgain" end
     if s:find("lobby", 1, true) or s:find("leave", 1, true) then return "Lobby" end
     if s:find("upgrade", 1, true) then return "Upgrade" end
@@ -866,6 +1173,8 @@ local Recorder = {
     seen = 0, skipped = { ui = 0, touch = 0, err = 0 },
 }
 local Replay = { space = "World", playing = false, token = 0, sameView = false, cross = false, cal = Vector2.new(0, 0), moveEnabled = false, anchorUntil = 0, t0 = 0 }
+
+AnchorPref.locked = function() return Recorder.active or Replay.playing or false end
 
 local function nowSec() return math.floor((os.clock() - Recorder.t0) * 1000 + 0.5) / 1000 end
 
@@ -1402,10 +1711,21 @@ function Recorder.start()
     -- реальное движение). Делается ДО любых хуков, поэтому сбой хука его не ломает.
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    -- пространство координат: относительно карты (если нашли якорь) или мировое
+    -- пространство координат: относительно карты (если нашли якорь) или мировое.
+    -- Якорь выбираем заново (не берём старый из прошлого повтора) и ждём карту до 4 сек, если она ещё грузится.
+    Recorder.starting = true
+    resetAnchor(nil)
     local anc, ancName = currentAnchor()
+    local waitedAnchor = 0
+    while (not anc or anchorQuality == "root" or anchorQuality == "weak") and waitedAnchor < 4 and State.Alive do
+        task.wait(0.5)
+        waitedAnchor = waitedAnchor + 0.5
+        anc, ancName = currentAnchor()
+    end
+    Recorder.starting = false
     Space.mode = anc and "Map" or "World"
     Recorder.spaceUsed, Recorder.anchorName = Space.mode, ancName
+    Recorder.anchorPath, Recorder.anchorQuality = anchorPath, anchorQuality
     if hrp then Recorder.lastMove = comps12(relCF(hrp.CFrame)) end
     local cam = workspace.CurrentCamera
     if cam then Recorder.lastCam, Recorder.lastFov = comps12(relCF(cam.CFrame)), r3(cam.FieldOfView) end
@@ -1415,7 +1735,13 @@ function Recorder.start()
     Recorder.active = true
     hideRayfield()
     showOverlay("REC")
-    if Space.mode ~= "Map" then overlayNote("⚠ нет якоря карты — позиции абсолютные", 5) end
+    if Space.mode ~= "Map" then
+        overlayNote("⚠ нет якоря карты — позиции абсолютные", 5)
+    elseif anchorQuality == "root" or anchorQuality == "weak" then
+        overlayNote("⚠ якорь ненадёжный (" .. anchorQualityText(anchorQuality) .. ") — выбери точку карты в Settings → Anchor", 6)
+    end
+    print(("[BHL] Якорь карты: %s (%s)"):format(tostring(ancName), anchorQualityText(anchorQuality)))
+    if Recorder.learnTowers then pcall(Recorder.learnTowers) end
     local okh, errh = pcall(hookRecorderSources)
     if not okh then warn("[BHL] hookRecorderSources:", errh) end
     -- камера пишется сразу — от неё зависят клики по карте
@@ -1502,6 +1828,8 @@ function Recorder.finish(byUi)
     data.GameName = GAME_NAME
     data.Space = Recorder.spaceUsed or "World"
     data.Anchor = Recorder.anchorName
+    data.AnchorPath = Recorder.anchorPath
+    data.AnchorQuality = Recorder.anchorQuality
     data.StartPosition = Recorder.startPos or Recorder.manualStart
     data.StartPositionManual = (data.StartPosition ~= nil) and true or nil -- задана вручную кнопкой POSITION
     data.Snapshot = Recorder.snapshot
@@ -1582,15 +1910,20 @@ function Recorder.addPosition()
     local worldCf = hrp.CFrame
     task.spawn(function()
         local macro = loadMacro(name) or newMacroData(name)
+        local hasActions = type(macro.Actions) == "table" and #macro.Actions > 0
+        resetAnchor(hasActions and macroAnchorPath(macro) or nil) -- у записанного макроса свой якорь
         local mode
         if macro.Space ~= nil then mode = macro.Space
-        elseif type(macro.Actions) == "table" and #macro.Actions > 0 then mode = "World"
+        elseif hasActions then mode = "World"
         else mode = currentAnchor() and "Map" or "World" end
         local cf = worldCf
         if mode == "Map" then
             local a = currentAnchor()
-            if not a then notify("Position", "Нет якоря карты (Route.Start) — встань в матче", 5) return end
+            if not a then notify("Position", "Нет якоря карты — встань в матче или выбери точку в Settings → Anchor", 5) return end
             cf = a:ToObjectSpace(cf)
+            if not hasActions or not pathValid(macro.AnchorPath) then
+                macro.AnchorPath, macro.Anchor, macro.AnchorQuality = anchorPath, anchorName, anchorQuality
+            end
         end
         local c = comps12(cf)
         macro.StartPosition = c
@@ -1703,15 +2036,8 @@ end
 -- Юниты: любой новый юнит пишем (UnitAdded), а если он появился сразу после
 -- моего клика по земле — этот клик помечается как Place (название, позиция, цена)
 do
-    task.spawn(function()
-        local troops
-        local tw = os.clock()
-        while State.Alive and os.clock() - tw < 25 do
-            troops = towersFolder()
-            if troops then break end
-            task.wait(0.5)
-        end
-        if not troops or not State.Alive then return end
+    local hooked = setmetatable({}, { __mode = "k" })
+    local function hookTowers(troops)
         track(troops.ChildAdded:Connect(function(child)
             if not Recorder.active then return end
             local placeA
@@ -1744,7 +2070,48 @@ do
             if not Recorder.active then return end
             addAction({ Kind = "UnitRemoved", Name = child.Name, Key = Recorder.unitKey[child] })
         end))
+    end
+
+    -- Папка башен может появиться позже или пересоздаваться каждый матч — следим постоянно (дёшево: всё в кэше)
+    task.spawn(function()
+        while State.Alive do
+            local troops = towersFolder()
+            if troops and not hooked[troops] then
+                hooked[troops] = true
+                pcall(hookTowers, troops)
+            end
+            task.wait(0.5)
+        end
     end)
+
+    -- АВТООБУЧЕНИЕ: в незнакомой игре папку башен не угадать по имени. Пока идёт запись и папка не найдена,
+    -- смотрим, куда игра кладёт новую модель сразу после клика по земле, — это и есть папка башен.
+    function Recorder.learnTowers()
+        if towersFolder() then return end
+        local conn
+        conn = workspace.DescendantAdded:Connect(function(inst)
+            if towersFolder() then conn:Disconnect() return end
+            if not inst:IsA("Model") then return end
+            if not Recorder.lastWorld or os.clock() - Recorder.lastWorldClock > 2.5 then return end
+            local par = inst.Parent
+            if not par or par == workspace or par == workspace.CurrentCamera then return end
+            if inst:FindFirstChildOfClass("Humanoid") and Players:GetPlayerFromCharacter(inst) then return end
+            local pn = par.Name:lower()
+            for _, bad in ipairs(GENERIC.notTower) do
+                if pn:find(bad, 1, true) and not pn:find("tower", 1, true) then return end
+            end
+            local p = pathFromWorkspace(par)
+            if not p then return end
+            cfg.learned = type(cfg.learned) == "table" and cfg.learned or {}
+            cfg.learned[GAME_KEY] = type(cfg.learned[GAME_KEY]) == "table" and cfg.learned[GAME_KEY] or {}
+            cfg.learned[GAME_KEY].towers = p
+            cache.towers = par
+            saveAll()
+            conn:Disconnect()
+            notify("Автообучение", "Папка башен найдена: " .. table.concat(p, "."), 5)
+        end)
+        Recorder.conns[#Recorder.conns + 1] = conn
+    end
 end
 
 ---------------------------------------------------------------------
@@ -2086,6 +2453,7 @@ local function runEntry(e)
 end
 
 function Replay.start(name)
+    if Replay.starting then return end
     if Replay.playing then Replay.stop(true) end
     if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
     local macro = loadMacro(name)
@@ -2118,6 +2486,27 @@ function Replay.start(name)
     Replay.cross = (macro.Device ~= nil and macro.Device ~= (pcMode() and "PC" or "Mobile"))
     Replay.cal = Vector2.new(0, 0)
     Replay.space = macro.Space or "World"
+
+    -- якорь карты берём ТОТ ЖЕ, что был при записи; если его нет в этом матче — автопоиск и предупреждение
+    resetAnchor(macroAnchorPath(macro))
+    if Replay.space == "Map" then
+        local acf, aname = currentAnchor()
+        if not acf then
+            Replay.starting = true
+            local t0a = os.clock()
+            while not acf and os.clock() - t0a < 6 and State.Alive do
+                task.wait(0.5)
+                acf, aname = currentAnchor()
+            end
+            Replay.starting = false
+            if Recorder.active or Recorder.armed or not State.Alive then return end
+        end
+        if acf and anchorQuality ~= "macro" then
+            notify("Macros", ("Якорь из макроса «%s» не найден — беру «%s» (%s). Если позиции съезжают, выбери точку в Settings → Anchor и перезапиши макрос"):format(
+                tostring(macro.Anchor), tostring(aname), anchorQualityText(anchorQuality)), 8)
+        end
+        print(("[BHL] Якорь повтора: %s (%s)"):format(tostring(aname), anchorQualityText(anchorQuality)))
+    end
 
     local tl = buildTimeline(macro.Actions, remoteMode)
     if #tl == 0 then notify("Macros", "В макросе нет исполняемых действий", 3) return end
@@ -2232,6 +2621,14 @@ function Replay.start(name)
             return m ~= nil and m < a.Cost, m
         end
 
+        -- голосование (Vote / модификатор) показывается только в свой момент матча: если окна ещё нет —
+        -- время макроса стоит и ждёт его (до 25 сек), а не жмёт мимо
+        local function guiNotReady(a)
+            if a.Kind ~= "Vote" or not a.Gui or a._noWait then return false end
+            local obj = resolveFrom(PlayerGui, a.Gui)
+            return not (obj and isShown(obj))
+        end
+
         Replay.conn = RunService.Heartbeat:Connect(function(dt)
             if not Replay.playing or Replay.token ~= myToken then return end
             local now = os.clock() - Replay.t0
@@ -2242,6 +2639,7 @@ function Replay.start(name)
                 if e.f == "ClickMove" then
                     local bad, m = unaffordable(e.a)
                     if bad then blocked, needA, haveM = true, e.a, m break end
+                    if guiNotReady(e.a) then blocked, needA, haveM = true, e.a, nil break end
                 end
                 local ok, err = pcall(runEntry, e)
                 if not ok then warn("[BHL] action error:", err) end
@@ -2250,14 +2648,18 @@ function Replay.start(name)
             end
             if blocked then
                 blockedSince = blockedSince or os.clock()
-                if os.clock() - blockedSince > 120 then
+                if os.clock() - blockedSince > (needA.Kind == "Vote" and 25 or 120) then
                     needA._noWait = true -- ждали слишком долго — жмём как есть
                     blockedSince = nil
                 else
                     Replay.t0 = Replay.t0 + dt -- время макроса стоит, пока не хватает денег
                     if os.clock() - lastStatus > 0.5 then
                         lastStatus = os.clock()
-                        setStatus(("⏳ жду деньги: нужно $%d, есть $%d"):format(needA.Cost, haveM or 0))
+                        if needA.Kind == "Vote" then
+                            setStatus("⏳ жду окно выбора (Vote / модификатор)")
+                        else
+                            setStatus(("⏳ жду деньги: нужно $%d, есть $%d"):format(needA.Cost or 0, haveM or 0))
+                        end
                     end
                     return
                 end
@@ -2408,7 +2810,7 @@ do
         local t0 = os.clock()
         while State.Alive and os.clock() - t0 < 25 do
             local ch = LocalPlayer.Character
-            if ch and ch:FindFirstChild("HumanoidRootPart") and towersFolder() and waveValue() then break end
+            if ch and ch:FindFirstChild("HumanoidRootPart") and towersFolder() and (waveValue() or waveLabel()) then break end
             task.wait(0.25)
         end
         local rest = 5 - (os.clock() - t0)
@@ -2639,6 +3041,86 @@ task.spawn(function()
         CurrentValue = math.clamp(cfg.clickOffsetY or 0, -60, 60),
         Callback = function(v) cfg.clickOffsetY = math.floor(v) saveAll() end,
     })
+
+    ---------------------------------------------- Anchor (точка карты)
+    -- Карта в каждом матче может появляться в другом месте мира. Все позиции пишутся относительно ЯКОРЯ —
+    -- детали самой карты (старт пути, спавн врагов). Обычно он находится сам; если нет — выбери его здесь.
+    SettingsTab:CreateSection("Anchor — точка карты (если позиции съезжают)")
+    local anchorLabel = SettingsTab:CreateLabel("Якорь: определяется при записи / запуске")
+    local function showAnchorLabel()
+        local cf, nm = currentAnchor()
+        pcall(function()
+            anchorLabel:Set(cf and ("Якорь: %s (%s)"):format(tostring(nm), anchorQualityText(anchorQuality)) or "Якорь: не найден (карта не загружена?)")
+        end)
+    end
+    SettingsTab:CreateInput({
+        Name = "Anchor path (пусто = авто)", PlaceholderText = "например Map.Spawn",
+        CurrentValue = type(cfg.anchorPath) == "table" and table.concat(cfg.anchorPath, ".") or "",
+        RemoveTextAfterFocusLost = false,
+        Callback = function(txt)
+            if Recorder.active or Replay.playing then return end
+            local p = splitPath(txt)
+            cfg.anchorPath = #p > 0 and p or nil
+            resetAnchor(nil)
+            saveAll()
+            showAnchorLabel()
+        end,
+    })
+    SettingsTab:CreateButton({
+        Name = "Anchor: показать найденные кандидаты",
+        Callback = function()
+            resetAnchor(nil)
+            local list, weak = scanAnchors(true)
+            local lines = {}
+            for i = 1, math.min(#list, 10) do
+                lines[#lines + 1] = ("%d. %s  (оценка %d)"):format(i, list[i].key:gsub("/", "."), list[i].score)
+            end
+            if weak then lines[#lines + 1] = ("запасной: %s"):format((weak.key:gsub("/", "."))) end
+            print("[BHL] Кандидаты якоря карты:\n" .. (#lines > 0 and table.concat(lines, "\n") or "(нет)"))
+            showAnchorLabel()
+            notify("Anchor", #lines > 0 and table.concat(lines, "\n", 1, math.min(#lines, 3)) or "Кандидатов нет — выбери деталь вручную", 7)
+        end,
+    })
+    SettingsTab:CreateButton({
+        Name = "Anchor: выбрать деталь под курсором (через 3 с)",
+        Callback = function()
+            if Recorder.active or Replay.playing then notify("Anchor", "Сначала останови запись / макрос", 3) return end
+            notify("Anchor", "Наведи курсор на деталь КАРТЫ (старт пути / спавн врагов). Беру через 3 сек", 3)
+            task.delay(3, function()
+                local cam = workspace.CurrentCamera
+                if not cam or not State.Alive then return end
+                local pos = pcMode() and UIS:GetMouseLocation() or (viewport() / 2)
+                local filter = {}
+                local char = LocalPlayer.Character
+                if char then filter[#filter + 1] = char end
+                for _, gf in ipairs(ghostFolders()) do filter[#filter + 1] = gf end
+                rayParams.FilterDescendantsInstances = filter
+                local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+                local hit = workspace:Raycast(ray.Origin, ray.Direction * 2000, rayParams)
+                local inst = hit and hit.Instance
+                if not inst or not inst:IsA("BasePart") then notify("Anchor", "Под курсором нет детали", 3) return end
+                local p = pathFromWorkspace(inst)
+                if not p then return end
+                cfg.anchorPath = p
+                resetAnchor(nil)
+                saveAll()
+                showAnchorLabel()
+                notify("Anchor", "Выбрано: " .. table.concat(p, "."), 5)
+            end)
+        end,
+    })
+    SettingsTab:CreateButton({
+        Name = "Anchor: сбросить на авто",
+        Callback = function()
+            if Recorder.active or Replay.playing then return end
+            cfg.anchorPath = nil
+            resetAnchor(nil)
+            saveAll()
+            showAnchorLabel()
+            notify("Anchor", "Якорь: авто", 3)
+        end,
+    })
+    task.defer(showAnchorLabel)
 
     refreshMacros()
     if Replay.playing or Recorder.active then task.defer(hideRayfield) end -- UI создался уже во время записи/запуска
