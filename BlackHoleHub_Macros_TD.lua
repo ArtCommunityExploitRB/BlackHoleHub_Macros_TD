@@ -15,6 +15,12 @@
 
     Для Auto Execute: SELF_URL (raw-ссылка на этот файл) ИЛИ файл BlackHoleHub_Macros_TD/BlackHoleHub_Macros_TD.lua
 
+    ВКЛАДКИ: «Universal TD» — любые TD-игры (макросы в Macros/Universal/<игра>), «OFNTD» — только OFNTD (Macros/OFNTD).
+    У каждой вкладки свой выбранный макрос, AutoPlay, Auto Execute и режим клика; F8 / F5 / F6 и кнопки REC / POSITION
+    работают с той вкладкой, где ты нажал последнюю кнопку.
+    OFNTD: POSITION запоминает спавн (имя / номер), у которого стоит персонаж; при Play остальные спавны удаляются.
+    Телепорта на старт во вкладке OFNTD нет. Во вкладке Universal TD ничего не удаляется.
+
     ЯКОРЬ КАРТЫ: карта в каждом матче появляется в другом месте мира, поэтому всё пишется относительно
     детали самой карты. Порядок поиска: якорь из макроса → выбранный вручную (Settings → Anchor) → известные
     имена → автопоиск (Start / Spawn / Waypoint / Path и цифровые точки пути) → корневой Spawn → самая большая
@@ -376,14 +382,25 @@ local ROOT          = "BlackHoleHub_Macros_TD"
 local OLD_ROOT      = "MacrosBHL_LTTD" -- прежняя папка (макросы переносятся автоматически)
 local PLAYER_DIR    = ROOT .. "/Player"
 local MACROS_ROOT   = ROOT .. "/Macros"
-local MACROS_DIR    = MACROS_ROOT .. "/" .. GAME_KEY -- у каждой игры своя папка макросов
+local MACROS_DIR -- папка макросов ТЕКУЩЕЙ вкладки (выставляется в setMode)
+-- Две вкладки с раздельными папками, чтобы макросы не смешивались:
+--   Universal TD — любые TD-игры (Macros/Universal/<игра>), OFNTD — только OFNTD (Macros/OFNTD)
+local TABS = {
+    UNI   = { id = "UNI",   title = "Universal TD" },
+    OFNTD = { id = "OFNTD", title = "OFNTD", spawnLock = true },
+}
+local function tabDir(id)
+    if id == "OFNTD" then return MACROS_ROOT .. "/OFNTD" end
+    return MACROS_ROOT .. "/Universal/" .. GAME_KEY
+end
+State.mode = (GAME_KEY == "OFNTD") and "OFNTD" or "UNI" -- какая вкладка активна (последняя, где что-то нажали)
 local SETTINGS_FILE = PLAYER_DIR .. "/Settings.json"
 local PLAYER_FILE   = PLAYER_DIR .. "/Player.json"
 local MAIN_FILE     = ROOT .. "/BlackHoleHub_Macros_TD.lua"
 
 local FS_OK = (writefile and readfile and isfile and isfolder and makefolder) and true or false
 if FS_OK then
-    for _, d in ipairs({ ROOT, PLAYER_DIR, MACROS_ROOT, MACROS_DIR }) do
+    for _, d in ipairs({ ROOT, PLAYER_DIR, MACROS_ROOT, MACROS_ROOT .. "/Universal", tabDir("UNI"), tabDir("OFNTD") }) do
         if not isfolder(d) then pcall(makefolder, d) end
     end
 end
@@ -404,7 +421,22 @@ if FS_OK and listfiles then
             for _, f in ipairs(listfiles(OLD_ROOT .. "/Macros")) do
                 local nm = tostring(f):match("([^/\\]+)$")
                 if nm and (nm:match("%.json$") or nm:match("%.bak$")) then
-                    copyFile(OLD_ROOT .. "/Macros/" .. nm, MACROS_DIR .. "/" .. nm)
+                    copyFile(OLD_ROOT .. "/Macros/" .. nm, tabDir("UNI") .. "/" .. nm)
+                end
+            end
+        end
+    end)
+    -- макросы из прежней общей папки Macros/<игра> -> вкладка Universal TD (если игра не OFNTD)
+    pcall(function()
+        local legacy = MACROS_ROOT .. "/" .. GAME_KEY
+        if GAME_KEY == "OFNTD" or not isfolder(legacy) then return end
+        for _, f in ipairs(listfiles(legacy)) do
+            local nm = tostring(f):match("([^/\\]+)$")
+            if nm and (nm:match("%.json$") or nm:match("%.bak$")) then
+                local to = tabDir("UNI") .. "/" .. nm
+                if not isfile(to) then
+                    local okr, data = pcall(readfile, f)
+                    if okr and data then pcall(writefile, to, data) end
                 end
             end
         end
@@ -442,10 +474,30 @@ cfg = mergeDefaults(readJson(SETTINGS_FILE, {}), {
     showMarkers  = true,  -- точки кликов на экране (зелёная = запись, красная = повтор)
     waitMoney    = true,  -- не жать «поставить/прокачать», пока не хватает денег на эту покупку
 })
-local pcfg = mergeDefaults(readJson(PLAYER_FILE, {}), {
-    selectedMacro = "",
-    autoPlay      = false,
-})
+-- настройки игрока ПО ВКЛАДКАМ: свой выбранный макрос, Auto Play, Auto Execute и режим клика
+local PL = readJson(PLAYER_FILE, {})
+if type(PL.tabs) ~= "table" then PL.tabs = {} end
+if PL.selectedMacro ~= nil or PL.autoPlay ~= nil then -- перенос из старого формата (одна вкладка)
+    local tid = (GAME_KEY == "OFNTD") and "OFNTD" or "UNI"
+    PL.tabs[tid] = PL.tabs[tid] or { selectedMacro = PL.selectedMacro or "", autoPlay = PL.autoPlay and true or false }
+    PL.selectedMacro, PL.autoPlay = nil, nil
+end
+for id in pairs(TABS) do
+    PL.tabs[id] = mergeDefaults(type(PL.tabs[id]) == "table" and PL.tabs[id] or {}, {
+        selectedMacro = "", autoPlay = false, autoExec = cfg.autoExecute and true or false, clickMode = cfg.clickMode or "Roblox",
+    })
+end
+local pcfg -- настройки текущей вкладки (меняется в setMode)
+
+local function setMode(id)
+    if not TABS[id] then return end
+    State.mode = id
+    MACROS_DIR = tabDir(id)
+    if FS_OK and not isfolder(MACROS_DIR) then pcall(makefolder, MACROS_DIR) end
+    pcfg = PL.tabs[id]
+    cfg.clickMode = pcfg.clickMode or "Roblox"
+end
+setMode(State.mode)
 
 local saveQueued = false
 local function saveAll()
@@ -454,7 +506,7 @@ local function saveAll()
     task.delay(0.4, function()
         saveQueued = false
         writeJson(SETTINGS_FILE, cfg)
-        writeJson(PLAYER_FILE, pcfg)
+        writeJson(PLAYER_FILE, PL)
     end)
 end
 
@@ -796,6 +848,81 @@ local function macroAnchorPath(macro)
     return nil
 end
 
+---------------------------------------------------------------------
+-- Спавны (ТОЛЬКО вкладка OFNTD): запоминаем, у какого спавна стоит персонаж,
+-- а при Play остальные спавны удаляются (у вкладки Universal TD ничего не удаляется)
+---------------------------------------------------------------------
+local function spawnList()
+    local troops, ghosts = towersFolder(), ghostFolders()
+    local out = {}
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") and (d:IsA("SpawnLocation") or (d.Anchored and d.Name:lower():match("^spawn%d*$"))) then
+            local bad, cur, depth = false, d.Parent, 0
+            while cur and cur ~= workspace and depth < 24 do
+                depth = depth + 1
+                if cur == troops or (cur:IsA("Model") and cur:FindFirstChildOfClass("Humanoid")) then bad = true break end
+                for _, g in ipairs(ghosts) do
+                    if cur == g then bad = true break end
+                end
+                if bad then break end
+                cur = cur.Parent
+            end
+            if not bad then
+                local p = pathFromWorkspace(d)
+                if p then out[#out + 1] = { inst = d, path = p, key = table.concat(p, "/") } end
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.key < b.key end)
+    for i, v in ipairs(out) do v.index = i end
+    return out
+end
+
+-- какой спавн ближе всего к персонажу (там он заспавнился / телепортировался) -> запись для макроса
+local SpawnLock = {}
+function SpawnLock.remember()
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil, "персонаж не найден" end
+    local list = spawnList()
+    if #list == 0 then return nil, "спавнов на карте не найдено" end
+    local best, bd
+    for _, sp in ipairs(list) do
+        local d = (sp.inst.Position - hrp.Position).Magnitude
+        if not bd or d < bd then best, bd = sp, d end
+    end
+    return { Name = best.inst.Name, Path = best.path, Index = best.index, Count = #list,
+             Class = best.inst.ClassName, Dist = r3(bd) }, nil
+end
+
+-- оставить запомненный спавн, остальные удалить. Возвращает: сколько удалено, ошибка, имя оставленного
+function SpawnLock.apply(sl)
+    if type(sl) ~= "table" then return 0, "нет данных о спавне" end
+    local list = spawnList()
+    if #list == 0 then return 0, "спавнов на карте нет" end
+    local keep
+    if pathValid(sl.Path) then
+        local inst = resolveFrom(workspace, sl.Path)
+        for _, sp in ipairs(list) do
+            if sp.inst == inst then keep = sp break end
+        end
+    end
+    if not keep and sl.Name then
+        for _, sp in ipairs(list) do
+            if sp.inst.Name == sl.Name then keep = sp break end
+        end
+    end
+    if not keep and sl.Index and sl.Count == #list and list[sl.Index] then keep = list[sl.Index] end
+    if not keep then return 0, "нужный спавн («" .. tostring(sl.Name) .. "») не найден — ничего не удалено" end
+    local removed = 0
+    for _, sp in ipairs(list) do
+        if sp ~= keep and sp.inst ~= anchorPart then -- точку отсчёта карты (якорь) не трогаем
+            if pcall(function() sp.inst:Destroy() end) then removed = removed + 1 end
+        end
+    end
+    return removed, nil, keep.inst.Name
+end
+
 local Space = { mode = "World" } -- "Map" = координаты относительно якоря карты
 local function relCF(cf)
     if Space.mode == "Map" then
@@ -832,10 +959,10 @@ end
 local function macroPath(name) return MACROS_DIR .. "/" .. name .. ".json" end
 local function macroBak(name)  return MACROS_DIR .. "/" .. name .. ".bak" end
 
-local function listMacros()
+local function listMacros(dir)
     local out = {}
     if FS_OK and listfiles then
-        local ok, files = pcall(listfiles, MACROS_DIR)
+        local ok, files = pcall(listfiles, dir or MACROS_DIR)
         if ok and files then
             for _, f in ipairs(files) do
                 local n = tostring(f):match("([^/\\]+)%.json$")
@@ -992,7 +1119,7 @@ local function guiTargetAt(x, y)
             for _, o in ipairs(list) do
                 local sg = o:FindFirstAncestorOfClass("ScreenGui")
                 local sz = o.AbsoluteSize
-                if sg and sg.Name:sub(1, 4) ~= "BHL_" and sg.IgnoreGuiInset == ignore and sz.X > 0 and sz.Y > 0
+                if sg and sg.Name:sub(1, 4) ~= "BHL_" and sg.Name ~= "TouchGui" and sg.IgnoreGuiInset == ignore and sz.X > 0 and sz.Y > 0
                     and sz.X < vp.X * 0.6 and sz.Y < vp.Y * 0.6 and meaningful(o) then
                     local area = sz.X * sz.Y
                     local item = { o = o, a = area, gy = ignore and y or (y - inset.Y) }
@@ -1724,7 +1851,12 @@ function Recorder.start()
     Recorder.posCount, Recorder.startPos, Recorder.startPosTime = 0, nil, nil
     -- спавн, заданный раньше кнопкой POSITION (вне записи), сохраняется
     local prev = loadMacro(name)
-    Recorder.manualStart = (prev and prev.StartPositionManual and type(prev.StartPosition) == "table") and prev.StartPosition or nil
+    local lockTab = TABS[State.mode].spawnLock
+    -- вкладка OFNTD: телепорта на старт нет вообще, вместо него запоминается спавн (SpawnLock)
+    Recorder.manualStart = (not lockTab and prev and prev.StartPositionManual and type(prev.StartPosition) == "table") and prev.StartPosition or nil
+    Recorder.manualSpawn = (lockTab and prev and type(prev.SpawnLock) == "table") and prev.SpawnLock or nil
+    Recorder.spawnLock = nil
+    Recorder.touchInfo = setmetatable({}, { __mode = "k" })
     if cfg.recordRemote then pcall(installHook) end
 
     -- позицию персонажа тут НЕ пишем: запоминаем «исходное» молча (чтобы писать только
@@ -1761,12 +1893,17 @@ function Recorder.start()
         overlayNote("⚠ якорь ненадёжный (" .. anchorQualityText(anchorQuality) .. ") — выбери точку карты в Settings → Anchor", 6)
     end
     print(("[BHL] Якорь карты: %s (%s)"):format(tostring(ancName), anchorQualityText(anchorQuality)))
+    if lockTab then
+        -- спавн, у которого стоит персонаж прямо сейчас (если он рядом); точнее — кнопкой POSITION
+        local sl = SpawnLock.remember()
+        if sl and sl.Dist <= 80 then Recorder.spawnLock = sl end
+    end
     if Recorder.learnTowers then pcall(Recorder.learnTowers) end
     local okh, errh = pcall(hookRecorderSources)
     if not okh then warn("[BHL] hookRecorderSources:", errh) end
     -- камера пишется сразу — от неё зависят клики по карте
     if cam then addAction({ Kind = "Camera", CFrame = Recorder.lastCam, Fov = Recorder.lastFov }, true) end
-    notify("Запись", "● ИДЁТ ЗАПИСЬ «" .. name .. "». Спавн: кнопка POSITION" .. (pcMode() and " (F6)" or ""), 5)
+    notify("Запись", "● ИДЁТ ЗАПИСЬ «" .. name .. "». " .. (lockTab and "Спавн запоминается кнопкой POSITION" or "Спавн: кнопка POSITION") .. (pcMode() and " (F6)" or ""), 5)
     setStatus("● Запись: " .. name)
 end
 
@@ -1852,6 +1989,11 @@ function Recorder.finish(byUi)
     data.AnchorQuality = Recorder.anchorQuality
     data.StartPosition = Recorder.startPos or Recorder.manualStart
     data.StartPositionManual = (data.StartPosition ~= nil) and true or nil -- задана вручную кнопкой POSITION
+    data.Tab = State.mode
+    if TABS[State.mode].spawnLock then
+        data.StartPosition, data.StartPositionManual = nil, nil -- OFNTD: автотелепорта нет
+        data.SpawnLock = Recorder.spawnLock or Recorder.manualSpawn
+    end
     data.Snapshot = Recorder.snapshot
     data.Stats = stats
     data.Duration = endT
@@ -1862,7 +2004,13 @@ function Recorder.finish(byUi)
     if ok then
         notify("Запись", ("■ Сохранено «%s»: %d действий, %.0f сек\nКликов нажато: %d (мимо меню: %d, тач без кнопки: %d)"):format(Recorder.name, #actions, endT, Recorder.seen, Recorder.skipped.ui, Recorder.skipped.touch), 5)
         if saveNote then notify("Запись", "Примечание: " .. tostring(saveNote), 5) end
-        if data.StartPosition then
+        if TABS[State.mode].spawnLock then
+            if data.SpawnLock then
+                notify("Запись", ("Спавн запомнен: «%s» ✔ (при Play остальные спавны удаляются, телепорта нет)"):format(tostring(data.SpawnLock.Name)), 5)
+            else
+                notify("Запись", "⚠ Спавн НЕ запомнен — нажми POSITION рядом с нужным спавном", 7)
+            end
+        elseif data.StartPosition then
             notify("Запись", "Спавн в макросе: ✔ (при Play персонаж телепортируется туда)", 5)
         else
             notify("Запись", "⚠ Спавн НЕ сохранён — при Play телепорта не будет. Нажми POSITION во время записи.", 7)
@@ -1904,6 +2052,18 @@ function Recorder.addPosition()
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then notify("Position", "Персонаж не найден", 3) return end
 
+    if Recorder.active and TABS[State.mode].spawnLock then
+        -- OFNTD: запоминаем спавн (имя / номер), в котором стоит персонаж. Телепорта и точки старта нет
+        local sl, err = SpawnLock.remember()
+        if not sl then notify("Position", tostring(err), 4) return end
+        Recorder.spawnLock = sl
+        pcall(function() if posBtn then posBtn:Destroy() end end)
+        posBtn = nil
+        overlayNote("✔ СПАВН «" .. sl.Name .. "» ЗАПОМНЕН", 2.5)
+        notify("Position", ("Спавн «%s» (№%d из %d) запомнен. При Play остальные удаляются"):format(sl.Name, sl.Index, sl.Count), 4)
+        return
+    end
+
     if Recorder.active then
         if Recorder.startPos then
             notify("Position", "Спавн уже сохранён", 2)
@@ -1926,6 +2086,21 @@ function Recorder.addPosition()
     local name = pcfg.selectedMacro
     if not name or name == "" or name == NO_MACRO then
         notify("Position", "Сначала создай и выбери макрос", 3) return
+    end
+    if TABS[State.mode].spawnLock then
+        local sl, err = SpawnLock.remember()
+        if not sl then notify("Position", tostring(err), 4) return end
+        local macro = loadMacro(name) or newMacroData(name)
+        macro.SpawnLock = sl
+        macro.StartPosition, macro.StartPositionManual = nil, nil
+        macro.Tab = State.mode
+        local oks, errs = saveMacro(name, macro)
+        if oks then
+            notify("Position", ("Спавн «%s» (№%d из %d) запомнен в «%s». При Play остальные спавны удаляются"):format(sl.Name, sl.Index, sl.Count, name), 5)
+        else
+            notify("Position", "Не удалось сохранить: " .. tostring(errs), 6)
+        end
+        return
     end
     local worldCf = hrp.CFrame
     task.spawn(function()
@@ -2036,7 +2211,12 @@ local function onInput(input, down, gp)
             a = { Kind = "Click", Button = b, Hold = 0, Rx = p.rx, Ry = p.ry, X = p.x, Y = p.y }
         end
         addAction(a)
-        Recorder.pendClick[b] = a
+        -- тач: у каждого пальца своя запись (раньше два пальца затирали друг друга)
+        local pkey = (ut == Enum.UserInputType.Touch) and input or b
+        Recorder.pendClick[pkey] = a
+        if ut == Enum.UserInputType.Touch and not a.Gui and Recorder.touchInfo then
+            Recorder.touchInfo[a] = { x = p.x, y = p.y, t = os.clock() }
+        end
         marker(Vector2.new(p.x, p.y), Color3.fromRGB(0, 255, 80))
         if a.Kind == "Upgrade" or a.Kind == "Sell" then
             task.delay(0.5, function()
@@ -2045,10 +2225,24 @@ local function onInput(input, down, gp)
             end)
         end
     else
-        local a = Recorder.pendClick[b]
+        local pkey = (ut == Enum.UserInputType.Touch) and input or b
+        local a = Recorder.pendClick[pkey]
         if a then
+            Recorder.pendClick[pkey] = nil
+            -- касание мира, которое оказалось свайпом (камера) или долгим «ведением» пальца, — это не клик: убираем
+            local ti = Recorder.touchInfo and Recorder.touchInfo[a]
+            if ti and (a.Kind == "Click" or a.Kind == "Select") then
+                local moved = (Vector2.new(p.x, p.y) - Vector2.new(ti.x, ti.y)).Magnitude
+                if moved > 16 or (os.clock() - ti.t > 0.7 and moved > 6) then
+                    for i = #Recorder.actions, 1, -1 do
+                        if Recorder.actions[i] == a then table.remove(Recorder.actions, i) break end
+                    end
+                    if Recorder.lastWorld == a then Recorder.lastWorld = nil end
+                    Recorder.skipped.touch = Recorder.skipped.touch + 1
+                    return
+                end
+            end
             a.Hold = r3(math.max(nowSec() - a.Time, 0.04))
-            Recorder.pendClick[b] = nil
         end
     end
 end
@@ -2528,6 +2722,18 @@ function Replay.start(name)
         print(("[BHL] Якорь повтора: %s (%s)"):format(tostring(aname), anchorQualityText(anchorQuality)))
     end
 
+    -- вкладка OFNTD: оставляем запомненный спавн, остальные спавны удаляем (сразу при Play).
+    -- Делается ПОСЛЕ выбора якоря карты, чтобы случайно не удалить точку отсчёта.
+    if TABS[State.mode].spawnLock and macro.SpawnLock then
+        currentAnchor()
+        local removed, errSp, kept = SpawnLock.apply(macro.SpawnLock)
+        if errSp then
+            notify("Спавн", errSp, 5)
+        else
+            notify("Спавн", ("Оставлен «%s», удалено лишних спавнов: %d"):format(tostring(kept), removed), 4)
+        end
+    end
+
     local tl = buildTimeline(macro.Actions, remoteMode)
     if #tl == 0 then notify("Macros", "В макросе нет исполняемых действий", 3) return end
 
@@ -2547,6 +2753,7 @@ function Replay.start(name)
     -- ПОКА СПАВН НЕ СОХРАНЁН В МАКРОСЕ — ПЕРСОНАЖ НИКУДА НЕ ТЕЛЕПОРТИРУЕТСЯ И ПО ПУТИ НЕ ХОДИТ.
     -- Если спавн сохранён: встаёт туда, потом идёт по записи.
     Replay.moveEnabled = (not Replay.noMove) and (macro.StartPosition ~= nil)
+    if TABS[State.mode].spawnLock then Replay.moveEnabled = false end -- OFNTD: никакого автотелепорта / хождения
     if not macro.StartPosition then
         print("[BHL] В макросе нет сохранённого спавна — персонаж не телепортируется")
     end
@@ -2558,7 +2765,7 @@ function Replay.start(name)
     showOverlay("PLAY")
     if Replay.noMove then
         overlayNote(Replay.space == "Map" and not currentAnchor() and "⚠ не найдена точка карты — без телепорта" or "⚠ другая карта — без телепорта", 6)
-    elseif not macro.StartPosition then
+    elseif not macro.StartPosition and not TABS[State.mode].spawnLock then
         overlayNote("⚠ в макросе нет спавна — без телепорта", 6)
     end
     local cam = workspace.CurrentCamera
@@ -2804,11 +3011,23 @@ if cfg.autoExecute then task.defer(queueSelf, false) end
 -- Работает сразу при загрузке, не ждёт интерфейс.
 ---------------------------------------------------------------------
 local lastAutoStart = -100
+-- какая вкладка запускает макрос сама: в OFNTD — сначала вкладка OFNTD, потом Universal; в других играх только Universal
+local function pickAutoTab()
+    local order = (GAME_KEY == "OFNTD") and { "OFNTD", "UNI" } or { "UNI" }
+    for _, id in ipairs(order) do
+        local t = PL.tabs[id]
+        if t and t.autoPlay and t.selectedMacro and t.selectedMacro ~= "" and t.selectedMacro ~= NO_MACRO then return id end
+    end
+    return nil
+end
+
 local function tryAutoPlay(reason)
-    if not State.Alive or not inMatch() or not pcfg.autoPlay then return end
-    local name = pcfg.selectedMacro
-    if not name or name == "" or name == NO_MACRO then return end
+    if not State.Alive or not inMatch() then return end
     if Recorder.active or Recorder.armed or Recorder.saving then return end
+    local tid = pickAutoTab()
+    if not tid then return end
+    setMode(tid)
+    local name = pcfg.selectedMacro
     -- карта в новом матче может ещё грузиться: ждём точку карты (до 8 сек), иначе позиции не пересчитать
     local waited = 0
     while State.Alive and not currentAnchor() and waited < 8 do
@@ -2919,124 +3138,175 @@ task.spawn(function()
         return o
     end
 
-    local MacrosTab   = Window:CreateTab("Macros", "video")
-    local SettingsTab = Window:CreateTab("Settings", "settings")
-
-    ---------------------------------------------- Macros
-    local newMacroName = ""
-    local MacroDropdown
-    local statusLabel
+    local SettingsTab
+    local TabUI = {}            -- id -> { tab, dropdown, status, newName }
+    local statusText = pcMode() and "ПК: F8 запись | F5 запуск/стоп | F6 позиция" or "Телефон: Record / Play / Position"
 
     setStatus = function(text)
-        if statusLabel then pcall(function() statusLabel:Set(tostring(text)) end) end
+        statusText = tostring(text)
+        for _, T in pairs(TabUI) do
+            if T.status then pcall(function() T.status:Set(statusText) end) end
+        end
     end
 
-    local function refreshMacros(selectName)
-        local list = listMacros()
-        local values = #list > 0 and list or { NO_MACRO }
-        if selectName then pcfg.selectedMacro = selectName end
-        if not table.find(values, pcfg.selectedMacro) then
-            pcfg.selectedMacro = (values[1] ~= NO_MACRO) and values[1] or ""
+    -- любое действие во вкладке делает её активной (F8 / F5 / F6 и кнопки Rec / Position работают с активной вкладкой)
+    local function activate(id)
+        if State.mode == id then return true end
+        if Recorder.active or Recorder.armed or Recorder.saving or Replay.playing then
+            notify("Macros", "Идёт запись / повтор в другой вкладке — сначала останови", 4)
+            return false
         end
-        if MacroDropdown then
-            pcall(function() MacroDropdown:Refresh(values) end)
-            pcall(function() MacroDropdown:Set({ pcfg.selectedMacro ~= "" and pcfg.selectedMacro or NO_MACRO }) end)
+        setMode(id)
+        return true
+    end
+
+    local function refreshMacros(id, selectName)
+        local T, pc = TabUI[id], PL.tabs[id]
+        local list = listMacros(tabDir(id))
+        local values = #list > 0 and list or { NO_MACRO }
+        if selectName then pc.selectedMacro = selectName end
+        if not table.find(values, pc.selectedMacro) then
+            pc.selectedMacro = (values[1] ~= NO_MACRO) and values[1] or ""
+        end
+        if T and T.dropdown then
+            pcall(function() T.dropdown:Refresh(values) end)
+            pcall(function() T.dropdown:Set({ pc.selectedMacro ~= "" and pc.selectedMacro or NO_MACRO }) end)
         end
         saveAll()
-    end
-
-    MacrosTab:CreateInput({
-        Name = "Macros Name", PlaceholderText = "Название макроса",
-        RemoveTextAfterFocusLost = false,
-        Callback = function(txt) newMacroName = txt end,
-    })
-    MacrosTab:CreateButton({
-        Name = "Create",
-        Callback = function()
-            local n = createMacro(newMacroName)
-            if n then refreshMacros(n) end
-        end,
-    })
-
-    do
-        local initial = listMacros()
-        local values = #initial > 0 and initial or { NO_MACRO }
-        if not table.find(values, pcfg.selectedMacro) then
-            pcfg.selectedMacro = (values[1] ~= NO_MACRO) and values[1] or ""
-        end
-        MacroDropdown = MacrosTab:CreateDropdown({
-            Name = "Select", Options = values,
-            CurrentOption = { pcfg.selectedMacro ~= "" and pcfg.selectedMacro or NO_MACRO },
-            MultipleOptions = false,
-            Callback = function(o)
-                o = optName(o)
-                if o and o ~= NO_MACRO then pcfg.selectedMacro = o saveAll() end
-            end,
-        })
     end
 
     -- ПК: кнопки меню отключены (только F8 / F5), чтобы клик не включал запись. Телефон: кнопки.
     local function buttonsAllowed()
         if pcMode() then
-            notify("Macros", "ПК: F8 — запись, F5 — запуск/стоп", 3)
+            notify("Macros", "ПК: F8 — запись, F5 — запуск/стоп, F6 — позиция", 3)
             return false
         end
         return true
     end
 
-    MacrosTab:CreateButton({
-        Name = "Record",
-        Callback = function()
-            if not buttonsAllowed() then return end
-            if Recorder.active or Recorder.armed then Recorder.stop(false) else task.spawn(Recorder.start) end
-        end,
-    })
-    MacrosTab:CreateButton({
-        Name = "Play",
-        Callback = function()
-            if not buttonsAllowed() then return end
-            if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
-            if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
-        end,
-    })
-    MacrosTab:CreateButton({
-        Name = "Position (F6) — сохранить спавн макроса",
-        Callback = function() Recorder.addPosition() end,
-    })
-    MacrosTab:CreateDropdown({
-        Name = "Click Mode (Roblox / Signal / Human / Remote)",
-        Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { cfg.clickMode },
-        MultipleOptions = false,
-        Callback = function(o)
-            local m = optName(o)
-            if m == "Signal" and not firesignal then
-                cfg.clickMode = "Roblox"
-                notify("Click", "Signal недоступен (нет firesignal) — Roblox", 4)
-            elseif m == "Human" and not (HUMAN_OK and pcMode()) then
-                cfg.clickMode = "Roblox"
-                notify("Click", "Human недоступен (нужен ПК и mousemoveabs) — Roblox", 4)
-            else
-                cfg.clickMode = m
-                if m == "Human" then notify("Click", "Human: Roblox в полноэкранном режиме (F11)", 4) end
-                if m == "Signal" then notify("Click", "Signal: кнопки интерфейса нажимаются событиями, без координат", 4) end
-                if m == "Remote" then notify("Click", "Remote: повтор вызовов сервера (макрос должен быть записан с Record Remotes)", 5) end
+    local function buildMacroTab(def)
+        local id = def.id
+        local pc = PL.tabs[id]
+        local T = { newName = "" }
+        TabUI[id] = T
+        T.tab = Window:CreateTab(def.title, id == "OFNTD" and "gamepad-2" or "layers")
+
+        T.tab:CreateSection(def.spawnLock
+            and "OFNTD — Position запоминает спавн, при Play остальные спавны удаляются (телепорта нет)"
+            or "Любые Tower Defense — отдельная папка макросов для каждой игры")
+
+        T.tab:CreateInput({
+            Name = "Macros Name", PlaceholderText = "Название макроса",
+            RemoveTextAfterFocusLost = false,
+            Callback = function(txt) T.newName = txt end,
+        })
+        T.tab:CreateButton({
+            Name = "Create",
+            Callback = function()
+                if not activate(id) then return end
+                local n = createMacro(T.newName)
+                if n then refreshMacros(id, n) end
+            end,
+        })
+
+        do
+            local initial = listMacros(tabDir(id))
+            local values = #initial > 0 and initial or { NO_MACRO }
+            if not table.find(values, pc.selectedMacro) then
+                pc.selectedMacro = (values[1] ~= NO_MACRO) and values[1] or ""
             end
-            saveAll()
-        end,
-    })
-    MacrosTab:CreateToggle({
-        Name = "Auto Execute", CurrentValue = cfg.autoExecute,
-        Callback = function(v)
-            cfg.autoExecute = v
-            saveAll()
-            if v then task.delay(0.6, function() queueSelf(true) end) end
-        end,
-    })
-    MacrosTab:CreateToggle({
-        Name = "AutoPlay every match", CurrentValue = pcfg.autoPlay,
-        Callback = function(v) pcfg.autoPlay = v saveAll() end,
-    })
-    statusLabel = MacrosTab:CreateLabel(pcMode() and "ПК: F8 запись | F5 запуск/стоп" or "Телефон: Record / Play")
+            T.dropdown = T.tab:CreateDropdown({
+                Name = "Select", Options = values,
+                CurrentOption = { pc.selectedMacro ~= "" and pc.selectedMacro or NO_MACRO },
+                MultipleOptions = false,
+                Callback = function(o)
+                    o = optName(o)
+                    if o and o ~= NO_MACRO then
+                        pc.selectedMacro = o
+                        saveAll()
+                    end
+                end,
+            })
+        end
+
+        T.tab:CreateButton({
+            Name = "Record",
+            Callback = function()
+                if not buttonsAllowed() or not activate(id) then return end
+                if Recorder.active or Recorder.armed then Recorder.stop(false) else task.spawn(Recorder.start) end
+            end,
+        })
+        T.tab:CreateButton({
+            Name = "Play",
+            Callback = function()
+                if not buttonsAllowed() or not activate(id) then return end
+                if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
+                if Replay.playing then Replay.stop() else Replay.start(pc.selectedMacro) end
+            end,
+        })
+        T.tab:CreateButton({
+            Name = def.spawnLock and "Position (F6) — запомнить спавн, где стоит персонаж" or "Position (F6) — сохранить стартовую позицию",
+            Callback = function()
+                if not activate(id) then return end
+                Recorder.addPosition()
+            end,
+        })
+        if def.spawnLock then
+            T.tab:CreateButton({
+                Name = "Spawns: показать найденные спавны",
+                Callback = function()
+                    local list = spawnList()
+                    local lines = {}
+                    for i, sp in ipairs(list) do
+                        lines[#lines + 1] = ("%d. %s  [%s]"):format(i, sp.key:gsub("/", "."), sp.inst.ClassName)
+                    end
+                    print("[BHL] Спавны:\n" .. (#lines > 0 and table.concat(lines, "\n") or "(нет)"))
+                    notify("Spawns", #lines > 0 and table.concat(lines, "\n", 1, math.min(#lines, 6)) or "Спавнов не найдено", 7)
+                end,
+            })
+        end
+        T.tab:CreateDropdown({
+            Name = "Click Mode (Roblox / Signal / Human / Remote)",
+            Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { pc.clickMode or "Roblox" },
+            MultipleOptions = false,
+            Callback = function(o)
+                local m = optName(o)
+                if m == "Signal" and not firesignal then
+                    m = "Roblox"
+                    notify("Click", "Signal недоступен (нет firesignal) — Roblox", 4)
+                elseif m == "Human" and not (HUMAN_OK and pcMode()) then
+                    m = "Roblox"
+                    notify("Click", "Human недоступен (нужен ПК и mousemoveabs) — Roblox", 4)
+                else
+                    if m == "Human" then notify("Click", "Human: Roblox в полноэкранном режиме (F11)", 4) end
+                    if m == "Signal" then notify("Click", "Signal: кнопки интерфейса нажимаются событиями, без координат", 4) end
+                    if m == "Remote" then notify("Click", "Remote: повтор вызовов сервера (макрос должен быть записан с Record Remotes)", 5) end
+                end
+                pc.clickMode = m
+                if State.mode == id then cfg.clickMode = m end
+                saveAll()
+            end,
+        })
+        T.tab:CreateToggle({
+            Name = "Auto Execute", CurrentValue = pc.autoExec and true or false,
+            Callback = function(v)
+                pc.autoExec = v
+                cfg.autoExecute = (PL.tabs.UNI.autoExec or PL.tabs.OFNTD.autoExec) and true or false
+                saveAll()
+                if v then task.delay(0.6, function() queueSelf(true) end) end
+            end,
+        })
+        T.tab:CreateToggle({
+            Name = "AutoPlay every match", CurrentValue = pc.autoPlay and true or false,
+            Callback = function(v) pc.autoPlay = v saveAll() end,
+        })
+        T.status = T.tab:CreateLabel(statusText)
+    end
+
+    -- сначала вкладка, подходящая к текущей игре
+    local orderIds = (State.mode == "OFNTD") and { "OFNTD", "UNI" } or { "UNI", "OFNTD" }
+    for _, id in ipairs(orderIds) do buildMacroTab(TABS[id]) end
+    SettingsTab = Window:CreateTab("Settings", "settings")
 
     ---------------------------------------------- Settings
     SettingsTab:CreateToggle({
@@ -3142,7 +3412,7 @@ task.spawn(function()
     })
     task.defer(showAnchorLabel)
 
-    refreshMacros()
+    for _, id in ipairs(orderIds) do refreshMacros(id) end
     if Replay.playing or Recorder.active then task.defer(hideRayfield) end -- UI создался уже во время записи/запуска
     notify("BlackHoleHub_Macros_TD", "by ART1XL1S — " .. GAME_NAME, 3)
 end)
