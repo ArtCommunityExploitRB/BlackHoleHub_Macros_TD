@@ -2059,7 +2059,7 @@ end))
 
 -- ANCHOR (F6 в OFNTD): запомнить деталь карты под персонажем как якорь
 function Recorder.setAnchor()
-    if Recorder.active or Recorder.armed or Replay.playing then notify("Anchor", "Stop first", 3) return end
+    if Recorder.active or Replay.playing then notify("Anchor", "Stop first", 3) return end
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then notify("Anchor", "No character", 3) return end
@@ -3078,16 +3078,10 @@ do
         return true
     end
 
-    -- нажать кнопку интерфейса: сначала событиями кнопки, если их нет — настоящим кликом по центру
+    -- только события кнопки (без мыши / VIM), чтобы не сбивать клики макроса
     local function pressButton(btn)
         if not btn or not btn.Parent then return false end
-        if fireButton(btn) then return true end
-        if not (VIM or humanMode()) then return false end
-        local pos = guiPoint(btn, 0.5, 0.5)
-        local a = { Button = 1, _pos = pos }
-        pressDown(a, pos)
-        task.delay(0.08, function() pressUp(a) end)
-        return true
+        return fireButton(btn)
     end
 
     -- «+30% TOKENS» -> 30, «x2.5 TOKENS» -> 250, «-20% COOKIES» -> -20
@@ -3186,11 +3180,12 @@ do
             task.wait(0.6)
             local t = PL.tabs.OFNTD
             if t then
+                local rec = Recorder.active or Recorder.armed or Recorder.saving -- при записи авто-функции молчат
                 pcall(function()
                     local top = PlayerGui:FindFirstChild("Top")
 
                     -- AUTO SKIP: «Skip Wave?» -> YES
-                    if t.autoSkip and top then
+                    if t.autoSkip and top and not rec then
                         local sk = top:FindFirstChild("SkipWave")
                         if sk and sk:IsA("GuiObject") and isShown(sk) then
                             local yes = sk:FindFirstChild("Yes")
@@ -3202,7 +3197,7 @@ do
                     if ready("modscan", 1.5) then
                         for _, r in ipairs(findContainers(true)) do
                             learn(r.kind, r.c)
-                            if t.autoMod and os.clock() - votedAt > 25 then
+                            if t.autoMod and not rec and os.clock() - votedAt > 25 then
                                 local pick = pickModifier(r.c, r.kind == "N" and t.modSelN or t.modSelE)
                                 if pick and pressButton(pick.btn) then
                                     votedAt = os.clock()
@@ -3213,7 +3208,7 @@ do
                     end
 
                     -- AUTO VOTE: окно выбора игры (GameSelection): [игра] -> [сложность] -> VOTE
-                    if t.autoVote then
+                    if t.autoVote and not rec then
                         local gs = PlayerGui:FindFirstChild("GameSelection")
                         local gsOn = gs and ((gs:IsA("ScreenGui") and gs.Enabled) or (gs:IsA("GuiObject") and gs.Visible))
                         if gsOn then
@@ -3252,14 +3247,6 @@ do
                                 elseif diff and not seenVote[diff] then seenVote[diff] = true pressButton(diff)
                                 elseif vote and ready("vote", 2.5) then
                                     pressButton(vote)
-                                    task.delay(0.3, function() -- и настоящий клик, если кнопка осталась на экране
-                                        if vote.Parent and isShown(vote) then pcall(function()
-                                            local pos = guiPoint(vote, 0.5, 0.5)
-                                            local a = { Button = 1, _pos = pos }
-                                            pressDown(a, pos)
-                                            task.delay(0.08, function() pressUp(a) end)
-                                        end) end
-                                    end)
                                 end
                             end
                         end
@@ -3267,7 +3254,7 @@ do
                     end
 
                     -- AUTO SPEED: кнопка скорости переключает 1x -> 1.5x -> 2x ... жмём пока не станет нужная
-                    if t.autoSpeed and top and inMatch() then
+                    if t.autoSpeed and top and not rec and inMatch() then
                         local sp = top:FindFirstChild("Speed")
                         local btn = sp and sp:FindFirstChildWhichIsA("GuiButton", true)
                         local lbl = btn and btn:FindFirstChildWhichIsA("TextLabel", true)
@@ -3643,7 +3630,7 @@ task.spawn(function()
                 Callback = function(v) pc.autoSpeed = v saveAll() end,
             })
             T.tab:CreateDropdown({
-                Name = "Speed", Options = { "1.5x", "2x" },
+                Name = "Speed", Options = { "1.5x", "2x", "3x" },
                 CurrentOption = { pc.speed or "2x" }, MultipleOptions = false,
                 Callback = function(o) pc.speed = optName(o) or "2x" saveAll() end,
             })
