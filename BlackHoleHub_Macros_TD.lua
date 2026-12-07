@@ -489,7 +489,7 @@ for id in pairs(TABS) do
         clickMode = (id == "OFNTD") and "Remote" or (cfg.clickMode or "Roblox"),
         -- авто-функции (используются во вкладке OFNTD)
         autoSkip = false, autoVote = false, voteDiff = "Easy", voteNight = "1", voteLevel = "1", anchorTp = true,
-        autoMod = false, modMode = "Max", autoSpeed = false, speed = "2x", spawnLock = true,
+        autoMod = false, modSelN = {}, modSelE = {}, modKnownN = {}, modKnownE = {}, autoSpeed = false, speed = "2x", spawnLock = true,
     })
 end
 if not PL.tabs.OFNTD.v3 then -- одноразово: во вкладке OFNTD юниты теперь по позициям (Remote)
@@ -505,6 +505,9 @@ local function setMode(id)
     if FS_OK and not isfolder(MACROS_DIR) then pcall(makefolder, MACROS_DIR) end
     pcfg = PL.tabs[id]
     cfg.clickMode = pcfg.clickMode or "Roblox"
+    if pcfg.anchorPath == nil and cfg.anchorPath and not pcfg.anchorMigrated then pcfg.anchorPath = cfg.anchorPath end
+    pcfg.anchorMigrated = true
+    cfg.anchorPath = pcfg.anchorPath -- якорь у каждой вкладки свой
 end
 setMode(State.mode)
 
@@ -2054,6 +2057,36 @@ track(RunService.Heartbeat:Connect(function()
     end
 end))
 
+-- ANCHOR (F6 в OFNTD): запомнить деталь карты под персонажем как якорь
+function Recorder.setAnchor()
+    if Recorder.active or Recorder.armed or Replay.playing then notify("Anchor", "Stop first", 3) return end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then notify("Anchor", "No character", 3) return end
+    local filter = { char }
+    for _, gf in ipairs(ghostFolders()) do filter[#filter + 1] = gf end
+    local inst
+    for _ = 1, 5 do
+        rayParams.FilterDescendantsInstances = filter
+        local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -80, 0), rayParams)
+        if not hit then break end
+        local m = hit.Instance:FindFirstAncestorOfClass("Model")
+        if m and m:FindFirstChildOfClass("Humanoid") then
+            filter[#filter + 1] = m
+        else
+            inst = hit.Instance
+            break
+        end
+    end
+    if not inst then notify("Anchor", "No part under you", 3) return end
+    local p = pathFromWorkspace(inst)
+    if not p then notify("Anchor", "Bad part", 3) return end
+    pcfg.anchorPath, cfg.anchorPath = p, p
+    resetAnchor(nil)
+    saveAll()
+    notify("Anchor", "Saved: " .. table.concat(p, "."), 4)
+end
+
 -- POSITION: при записи — точка маршрута (персонаж придёт сюда при повторе);
 -- вне записи — задаёт СТАРТОВУЮ позицию выбранного макроса (персонаж встанет сюда перед запуском)
 function Recorder.addPosition()
@@ -2940,7 +2973,7 @@ track(UIS.InputBegan:Connect(function(input, gp)
             if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
             return
         elseif kn == "F6" then
-            if not TABS[State.mode].spawnLock then Recorder.addPosition() end -- во вкладке OFNTD Position нет
+            if TABS[State.mode].spawnLock then Recorder.setAnchor() else Recorder.addPosition() end
             return
         end
     end
@@ -3066,71 +3099,82 @@ do
         return p and tonumber(p) or nil
     end
 
-    local function cardText(card)
-        local parts = {}
-        for _, d in ipairs(card:GetDescendants()) do
-            if d:IsA("TextLabel") and d.Text ~= "" then parts[#parts + 1] = d.Text end
-        end
-        return table.concat(parts, " "), parts
-    end
-
-    -- окно выбора модификатора: Top.Modifiers; на событиях (Good / Naughty) — любое видимое окно со словом «modifier»
-    local lastScan, lastContainer = -10, nil
-    local function modifierContainer()
-        local top = PlayerGui:FindFirstChild("Top")
-        local m = top and top:FindFirstChild("Modifiers")
-        if m and isShown(m) then return m end
-        if lastContainer and lastContainer.Parent and isShown(lastContainer) then return lastContainer end
-        lastContainer = nil
-        if os.clock() - lastScan < 3 then return nil end
-        lastScan = os.clock()
-        local n = 0
-        for _, d in ipairs(PlayerGui:GetDescendants()) do
-            n = n + 1
-            if n > 6000 then break end
-            if d:IsA("GuiObject") and not d:IsA("GuiButton") then
-                local ln = d.Name:lower()
-                if ln:find("modifier", 1, true) and not ln:find("banner", 1, true) and isShown(d)
-                    and d:FindFirstChildWhichIsA("GuiButton", true) then
-                    lastContainer = d
-                    return d
-                end
-            end
-        end
+    local function cardTitle(card)
+        local ti = card:FindFirstChild("Title", true)
+        if ti and ti:IsA("TextLabel") and ti.Text ~= "" then return (ti.Text:gsub("^%s+", ""):gsub("%s+$", "")) end
         return nil
     end
 
-    local function pickModifier(container, mode)
-        local best, bestScore
-        local fallback, fallbackScore
+    local function cardsOf(container)
+        local out = {}
         for _, card in ipairs(container:GetChildren()) do
-            if card:IsA("GuiObject") and card.Visible then
-                local btn = card:FindFirstChild("Click")
-                if not (btn and btn:IsA("GuiButton")) then btn = card:FindFirstChildWhichIsA("GuiButton", true) end
-                local lk = card:FindFirstChild("Locked")
-                local locked = lk and lk:IsA("GuiObject") and lk.Visible
-                if btn and not locked then
-                    local all, parts = cardText(card)
-                    local score
-                    for _, t in ipairs(parts) do
-                        score = parseBonus(t) or score
-                    end
-                    local bonus = card:FindFirstChild("Bonus")
-                    if bonus and bonus:IsA("TextLabel") then score = parseBonus(bonus.Text) or score end
-                    score = score or 0
-                    local low = all:lower()
-                    if mode == "Good" or mode == "Naughty" then
-                        if low:find(mode:lower(), 1, true) and (not best) then best = { btn = btn, card = card } end
-                    end
-                    if mode == "Min" then
-                        if not fallbackScore or score < fallbackScore then fallback, fallbackScore = { btn = btn, card = card }, score end
-                    else
-                        if not fallbackScore or score > fallbackScore then fallback, fallbackScore = { btn = btn, card = card }, score end
-                    end
+            if card:IsA("GuiObject") then
+                local title = cardTitle(card)
+                if title then out[#out + 1] = { card = card, title = title } end
+            end
+        end
+        return out
+    end
+
+    -- обычные модификаторы = Top.Modifiers; ивентовые = любое другое окно со словом «modifier» (kind "E")
+    local function findContainers(onlyShown)
+        local res = {}
+        local top = PlayerGui:FindFirstChild("Top")
+        local m = top and top:FindFirstChild("Modifiers")
+        if m and m:IsA("GuiObject") and (not onlyShown or isShown(m)) then res[#res + 1] = { c = m, kind = "N" } end
+        local n = 0
+        for _, d in ipairs(PlayerGui:GetDescendants()) do
+            n = n + 1
+            if n > 8000 then break end
+            if d:IsA("GuiObject") and not d:IsA("GuiButton") and d ~= m then
+                local ln = d.Name:lower()
+                if ln:find("modifier", 1, true) and not ln:find("banner", 1, true)
+                    and not (m and d:IsDescendantOf(m)) and (not onlyShown or isShown(d)) and #cardsOf(d) > 0 then
+                    res[#res + 1] = { c = d, kind = "E" }
                 end
             end
         end
-        return best or fallback
+        return res
+    end
+
+    -- запомнить названия модификаторов (для списков выбора)
+    local function learn(kind, container)
+        local t = PL.tabs.OFNTD
+        local known = kind == "N" and t.modKnownN or t.modKnownE
+        local added = 0
+        for _, cd in ipairs(cardsOf(container)) do
+            if not table.find(known, cd.title) then known[#known + 1] = cd.title added = added + 1 end
+        end
+        if added > 0 then
+            saveAll()
+            if State.refreshMods then pcall(State.refreshMods) end
+        end
+        return added
+    end
+
+    function State.scanMods()
+        local total = 0
+        for _, r in ipairs(findContainers(false)) do total = total + learn(r.kind, r.c) end
+        return total
+    end
+
+    local function pickModifier(container, selected)
+        local cards = cardsOf(container)
+        local best, bestRank, fb, fbScore = nil, 1e9, nil, nil
+        for _, cd in ipairs(cards) do
+            local btn = cd.card:FindFirstChild("Click")
+            if not (btn and btn:IsA("GuiButton")) then btn = cd.card:FindFirstChildWhichIsA("GuiButton", true) end
+            local lk = cd.card:FindFirstChild("Locked")
+            if btn and not (lk and lk:IsA("GuiObject") and lk.Visible) then
+                local score = 0
+                local bonus = cd.card:FindFirstChild("Bonus")
+                if bonus and bonus:IsA("TextLabel") then score = parseBonus(bonus.Text) or 0 end
+                local rank = table.find(selected, cd.title)
+                if rank and rank < bestRank then best, bestRank = { btn = btn, title = cd.title }, rank end
+                if not fbScore or score > fbScore then fb, fbScore = { btn = btn, title = cd.title }, score end
+            end
+        end
+        return best or fb
     end
 
     local speedTries, speedLast, speedWarned = 0, 0, false
@@ -3141,7 +3185,7 @@ do
         while State.Alive do
             task.wait(0.6)
             local t = PL.tabs.OFNTD
-            if t and (t.autoSkip or t.autoVote or t.autoMod or t.autoSpeed) then
+            if t then
                 pcall(function()
                     local top = PlayerGui:FindFirstChild("Top")
 
@@ -3154,15 +3198,16 @@ do
                         end
                     end
 
-                    -- AUTO MODIFIERS: окно «CHOOSE MODIFIER» -> выбираем карточку по режиму
-                    if t.autoMod then
-                        local cont = modifierContainer()
-                        if cont and ready("mod", 2) and os.clock() - votedAt > 25 then
-                            local pick = pickModifier(cont, t.modMode)
-                            if pick and pressButton(pick.btn) then
-                                votedAt = os.clock()
-                                local title = pick.card:FindFirstChild("Title", true)
-                                notify("Auto Modifiers", "Выбрано: " .. tostring(title and title.Text or pick.card.Name), 3)
+                    -- MODIFIERS: сканируем окна (обычное и ивентовое отдельно), выбираем из отмеченных
+                    if ready("modscan", 1.5) then
+                        for _, r in ipairs(findContainers(true)) do
+                            learn(r.kind, r.c)
+                            if t.autoMod and os.clock() - votedAt > 25 then
+                                local pick = pickModifier(r.c, r.kind == "N" and t.modSelN or t.modSelE)
+                                if pick and pressButton(pick.btn) then
+                                    votedAt = os.clock()
+                                    notify("Modifier", pick.title, 3)
+                                end
                             end
                         end
                     end
@@ -3170,7 +3215,8 @@ do
                     -- AUTO VOTE: окно выбора игры (GameSelection): [игра] -> [сложность] -> VOTE
                     if t.autoVote then
                         local gs = PlayerGui:FindFirstChild("GameSelection")
-                        if gs and gs.Enabled then
+                        local gsOn = gs and ((gs:IsA("ScreenGui") and gs.Enabled) or (gs:IsA("GuiObject") and gs.Visible))
+                        if gsOn then
                             local vote, diff, night, level
                             local nn, ll = tostring(t.voteNight), tostring(t.voteLevel)
                             local function under(d, word)
@@ -3188,7 +3234,7 @@ do
                             for _, d in ipairs(gs:GetDescendants()) do
                                 if d:IsA("GuiButton") and isShown(d) then
                                     local nm, lb = d.Name, label(d)
-                                    if nm == "Vote" then vote = d
+                                    if nm:lower() == "vote" or lb:match("^vote") then vote = d
                                     elseif nm == t.voteDiff then diff = d
                                     elseif nm:match("^Game0*" .. nn .. "$") or nm:match("^Night0*" .. nn .. "$")
                                         or lb:match("^night%s*0*" .. nn .. "$")
@@ -3204,7 +3250,17 @@ do
                                 if night and not seenVote[night] then seenVote[night] = true pressButton(night)
                                 elseif level and not seenVote[level] then seenVote[level] = true pressButton(level)
                                 elseif diff and not seenVote[diff] then seenVote[diff] = true pressButton(diff)
-                                elseif vote and ready("vote", 2.5) then pressButton(vote) end
+                                elseif vote and ready("vote", 2.5) then
+                                    pressButton(vote)
+                                    task.delay(0.3, function() -- и настоящий клик, если кнопка осталась на экране
+                                        if vote.Parent and isShown(vote) then pcall(function()
+                                            local pos = guiPoint(vote, 0.5, 0.5)
+                                            local a = { Button = 1, _pos = pos }
+                                            pressDown(a, pos)
+                                            task.delay(0.08, function() pressUp(a) end)
+                                        end) end
+                                    end)
+                                end
                             end
                         end
                         if os.clock() - lastGsActive > 4 then seenVote = {} end
@@ -3477,6 +3533,13 @@ task.spawn(function()
                 end,
             })
         end
+        T.tab:CreateButton({
+            Name = "Anchor",
+            Callback = function()
+                if not activate(id) then return end
+                Recorder.setAnchor()
+            end,
+        })
         T.tab:CreateDropdown({
             Name = "Click Mode",
             Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { pc.clickMode or "Roblox" },
@@ -3522,7 +3585,7 @@ task.spawn(function()
         })
 
         if def.spawnLock then
-            local nums = { "1", "2", "3", "4", "5" }
+            local nights, levels = { "1", "2", "3", "4", "5", "6", "7" }, { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" }
             T.tab:CreateToggle({
                 Name = "Auto Skip", CurrentValue = pc.autoSkip and true or false,
                 Callback = function(v) pc.autoSkip = v saveAll() end,
@@ -3532,11 +3595,11 @@ task.spawn(function()
                 Callback = function(v) pc.autoVote = v saveAll() end,
             })
             T.tab:CreateDropdown({
-                Name = "Night", Options = nums, CurrentOption = { tostring(pc.voteNight or "1") }, MultipleOptions = false,
+                Name = "Night", Options = nights, CurrentOption = { tostring(pc.voteNight or "1") }, MultipleOptions = false,
                 Callback = function(o) pc.voteNight = optName(o) or "1" saveAll() end,
             })
             T.tab:CreateDropdown({
-                Name = "Level", Options = nums, CurrentOption = { tostring(pc.voteLevel or "1") }, MultipleOptions = false,
+                Name = "Level", Options = levels, CurrentOption = { tostring(pc.voteLevel or "1") }, MultipleOptions = false,
                 Callback = function(o) pc.voteLevel = optName(o) or "1" saveAll() end,
             })
             T.tab:CreateDropdown({
@@ -3548,10 +3611,32 @@ task.spawn(function()
                 Name = "Auto Modifiers", CurrentValue = pc.autoMod and true or false,
                 Callback = function(v) pc.autoMod = v saveAll() end,
             })
-            T.tab:CreateDropdown({
-                Name = "Modifier", Options = { "Max", "Min", "Good", "Naughty" },
-                CurrentOption = { pc.modMode or "Max" }, MultipleOptions = false,
-                Callback = function(o) pc.modMode = optName(o) or "Max" saveAll() end,
+            local function opts(list) return #list > 0 and list or { "Scan first" } end
+            local function clean(o)
+                local r = {}
+                for _, v in ipairs(type(o) == "table" and o or { o }) do
+                    if v ~= "Scan first" then r[#r + 1] = v end
+                end
+                return r
+            end
+            T.modN = T.tab:CreateDropdown({
+                Name = "Normal mods", Options = opts(pc.modKnownN), CurrentOption = pc.modSelN, MultipleOptions = true,
+                Callback = function(o) pc.modSelN = clean(o) saveAll() end,
+            })
+            T.modE = T.tab:CreateDropdown({
+                Name = "Event mods", Options = opts(pc.modKnownE), CurrentOption = pc.modSelE, MultipleOptions = true,
+                Callback = function(o) pc.modSelE = clean(o) saveAll() end,
+            })
+            State.refreshMods = function()
+                pcall(function() T.modN:Refresh(opts(pc.modKnownN)) T.modN:Set(pc.modSelN) end)
+                pcall(function() T.modE:Refresh(opts(pc.modKnownE)) T.modE:Set(pc.modSelE) end)
+            end
+            T.tab:CreateButton({
+                Name = "Scan Modifiers",
+                Callback = function()
+                    local n = State.scanMods()
+                    notify("Modifiers", n > 0 and ("New: " .. n) or "Nothing new", 3)
+                end,
             })
             T.tab:CreateToggle({
                 Name = "Auto Speed", CurrentValue = pc.autoSpeed and true or false,
@@ -3610,85 +3695,6 @@ task.spawn(function()
         Callback = function(v) cfg.clickOffsetY = math.floor(v) saveAll() end,
     })
 
-    ---------------------------------------------- Anchor (точка карты)
-    -- Карта в каждом матче может появляться в другом месте мира. Все позиции пишутся относительно ЯКОРЯ —
-    -- детали самой карты (старт пути, спавн врагов). Обычно он находится сам; если нет — выбери его здесь.
-    SettingsTab:CreateSection("Anchor")
-    local anchorLabel = SettingsTab:CreateLabel("Anchor: auto")
-    local function showAnchorLabel()
-        local cf, nm = currentAnchor()
-        pcall(function()
-            anchorLabel:Set(cf and ("Anchor: %s (%s)"):format(tostring(nm), anchorQualityText(anchorQuality)) or "Anchor: none")
-        end)
-    end
-    SettingsTab:CreateInput({
-        Name = "Anchor path", PlaceholderText = "Map.Spawn (empty = auto)",
-        CurrentValue = type(cfg.anchorPath) == "table" and table.concat(cfg.anchorPath, ".") or "",
-        RemoveTextAfterFocusLost = false,
-        Callback = function(txt)
-            if Recorder.active or Replay.playing then return end
-            local p = splitPath(txt)
-            cfg.anchorPath = #p > 0 and p or nil
-            resetAnchor(nil)
-            saveAll()
-            showAnchorLabel()
-        end,
-    })
-    SettingsTab:CreateButton({
-        Name = "Anchor: list",
-        Callback = function()
-            resetAnchor(nil)
-            local list, weak = scanAnchors(true)
-            local lines = {}
-            for i = 1, math.min(#list, 10) do
-                lines[#lines + 1] = ("%d. %s  (оценка %d)"):format(i, list[i].key:gsub("/", "."), list[i].score)
-            end
-            if weak then lines[#lines + 1] = ("запасной: %s"):format((weak.key:gsub("/", "."))) end
-            print("[BHL] Кандидаты якоря карты:\n" .. (#lines > 0 and table.concat(lines, "\n") or "(нет)"))
-            showAnchorLabel()
-            notify("Anchor", #lines > 0 and table.concat(lines, "\n", 1, math.min(#lines, 3)) or "Кандидатов нет — выбери деталь вручную", 7)
-        end,
-    })
-    SettingsTab:CreateButton({
-        Name = "Anchor: pick (3s)",
-        Callback = function()
-            if Recorder.active or Replay.playing then notify("Anchor", "Сначала останови запись / макрос", 3) return end
-            notify("Anchor", "Наведи курсор на деталь КАРТЫ (старт пути / спавн врагов). Беру через 3 сек", 3)
-            task.delay(3, function()
-                local cam = workspace.CurrentCamera
-                if not cam or not State.Alive then return end
-                local pos = pcMode() and UIS:GetMouseLocation() or (viewport() / 2)
-                local filter = {}
-                local char = LocalPlayer.Character
-                if char then filter[#filter + 1] = char end
-                for _, gf in ipairs(ghostFolders()) do filter[#filter + 1] = gf end
-                rayParams.FilterDescendantsInstances = filter
-                local ray = cam:ViewportPointToRay(pos.X, pos.Y)
-                local hit = workspace:Raycast(ray.Origin, ray.Direction * 2000, rayParams)
-                local inst = hit and hit.Instance
-                if not inst or not inst:IsA("BasePart") then notify("Anchor", "Под курсором нет детали", 3) return end
-                local p = pathFromWorkspace(inst)
-                if not p then return end
-                cfg.anchorPath = p
-                resetAnchor(nil)
-                saveAll()
-                showAnchorLabel()
-                notify("Anchor", "Выбрано: " .. table.concat(p, "."), 5)
-            end)
-        end,
-    })
-    SettingsTab:CreateButton({
-        Name = "Anchor: auto",
-        Callback = function()
-            if Recorder.active or Replay.playing then return end
-            cfg.anchorPath = nil
-            resetAnchor(nil)
-            saveAll()
-            showAnchorLabel()
-            notify("Anchor", "Якорь: авто", 3)
-        end,
-    })
-    task.defer(showAnchorLabel)
 
     for _, id in ipairs(orderIds) do refreshMacros(id) end
     if Replay.playing or Recorder.active then task.defer(hideRayfield) end -- UI создался уже во время записи/запуска
