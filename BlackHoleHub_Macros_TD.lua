@@ -488,8 +488,8 @@ for id in pairs(TABS) do
         -- OFNTD: юниты по умолчанию ставятся ПО ПОЗИЦИЯМ (Remote), в Universal — кликами
         clickMode = (id == "OFNTD") and "Remote" or (cfg.clickMode or "Roblox"),
         -- авто-функции (используются во вкладке OFNTD)
-        autoSkip = false, autoVote = false, voteDiff = "Easy", voteGame = "",
-        autoMod = false, modMode = "Макс. награда", autoSpeed = false, speed = "2x", spawnLock = true,
+        autoSkip = false, autoVote = false, voteDiff = "Easy", voteNight = "1", voteLevel = "1", anchorTp = true,
+        autoMod = false, modMode = "Max", autoSpeed = false, speed = "2x", spawnLock = true,
     })
 end
 if not PL.tabs.OFNTD.v3 then -- одноразово: во вкладке OFNTD юниты теперь по позициям (Remote)
@@ -2743,6 +2743,17 @@ function Replay.start(name)
         end
     end
 
+    -- OFNTD: один раз встаём ровно НАД якорем (без повторных телепортов)
+    if TABS[State.mode].spawnLock and pcfg.anchorTp ~= false and currentAnchor() and anchorQuality ~= "weak"
+        and anchorPart and anchorPart:IsA("BasePart") and anchorPart.Parent then
+        local ch = LocalPlayer.Character
+        local hr = ch and ch:FindFirstChild("HumanoidRootPart")
+        local hm = ch and ch:FindFirstChildOfClass("Humanoid")
+        if hr then
+            snapTo(anchorPart.CFrame * CFrame.new(0, anchorPart.Size.Y / 2 + (hm and hm.HipHeight or 2) + hr.Size.Y / 2 + 0.5, 0))
+        end
+    end
+
     local tl = buildTimeline(macro.Actions, remoteMode)
     if #tl == 0 then notify("Macros", "В макросе нет исполняемых действий", 3) return end
 
@@ -3111,7 +3122,7 @@ do
                     if mode == "Good" or mode == "Naughty" then
                         if low:find(mode:lower(), 1, true) and (not best) then best = { btn = btn, card = card } end
                     end
-                    if mode == "Мин. награда" then
+                    if mode == "Min" then
                         if not fallbackScore or score < fallbackScore then fallback, fallbackScore = { btn = btn, card = card }, score end
                     else
                         if not fallbackScore or score > fallbackScore then fallback, fallbackScore = { btn = btn, card = card }, score end
@@ -3160,20 +3171,38 @@ do
                     if t.autoVote then
                         local gs = PlayerGui:FindFirstChild("GameSelection")
                         if gs and gs.Enabled then
-                            local vote, diff, game
-                            local wantGame = tonumber(t.voteGame)
+                            local vote, diff, night, level
+                            local nn, ll = tostring(t.voteNight), tostring(t.voteLevel)
+                            local function under(d, word)
+                                local p = d.Parent
+                                while p and p ~= gs do
+                                    if p.Name:lower():find(word, 1, true) then return true end
+                                    p = p.Parent
+                                end
+                                return false
+                            end
+                            local function label(d)
+                                local tl = d:FindFirstChildWhichIsA("TextLabel", true)
+                                return (d:IsA("TextButton") and d.Text or (tl and tl.Text) or ""):lower()
+                            end
                             for _, d in ipairs(gs:GetDescendants()) do
                                 if d:IsA("GuiButton") and isShown(d) then
-                                    local nm = d.Name
+                                    local nm, lb = d.Name, label(d)
                                     if nm == "Vote" then vote = d
                                     elseif nm == t.voteDiff then diff = d
-                                    elseif wantGame and (nm:match("^Game0*(%d+)$") == tostring(wantGame) or nm == tostring(wantGame)) then game = d end
+                                    elseif nm:match("^Game0*" .. nn .. "$") or nm:match("^Night0*" .. nn .. "$")
+                                        or lb:match("^night%s*0*" .. nn .. "$")
+                                        or (nm:match("^0*" .. nn .. "$") and (under(d, "night") or under(d, "game"))) then night = d
+                                    elseif nm:match("^Level0*" .. ll .. "$") or nm:match("^Lvl0*" .. ll .. "$")
+                                        or lb:match("^level%s*0*" .. ll .. "$")
+                                        or (nm:match("^0*" .. ll .. "$") and under(d, "level")) then level = d end
                                 end
                             end
-                            if vote or diff or game then
+                            if vote or diff or night or level then
                                 lastGsActive = os.clock()
-                                -- каждую кнопку жмём один раз за появление окна
-                                if game and not seenVote[game] then seenVote[game] = true pressButton(game)
+                                -- каждую кнопку жмём один раз за появление окна: ночь -> уровень -> сложность -> VOTE
+                                if night and not seenVote[night] then seenVote[night] = true pressButton(night)
+                                elseif level and not seenVote[level] then seenVote[level] = true pressButton(level)
                                 elseif diff and not seenVote[diff] then seenVote[diff] = true pressButton(diff)
                                 elseif vote and ready("vote", 2.5) then pressButton(vote) end
                             end
@@ -3339,7 +3368,7 @@ task.spawn(function()
 
     local SettingsTab
     local TabUI = {}            -- id -> { tab, dropdown, status, newName }
-    local statusText = pcMode() and "ПК: F8 запись | F5 запуск/стоп | F6 позиция" or "Телефон: Record / Play / Position"
+    local statusText = pcMode() and "F8 rec | F5 play" or "Ready"
 
     setStatus = function(text)
         statusText = tostring(text)
@@ -3390,17 +3419,13 @@ task.spawn(function()
         TabUI[id] = T
         T.tab = Window:CreateTab(def.title, id == "OFNTD" and "gamepad-2" or "layers")
 
-        T.tab:CreateSection(def.spawnLock
-            and "OFNTD — макросы (спавн запоминается при записи)"
-            or "Любые Tower Defense — макросы этой игры")
-
         T.tab:CreateInput({
-            Name = "Название макроса", PlaceholderText = "Введи имя и нажми «Создать»",
+            Name = "Macro name", PlaceholderText = "Name",
             RemoveTextAfterFocusLost = false,
             Callback = function(txt) T.newName = txt end,
         })
         T.tab:CreateButton({
-            Name = "Создать макрос",
+            Name = "Create",
             Callback = function()
                 if not activate(id) then return end
                 local n = createMacro(T.newName)
@@ -3415,7 +3440,7 @@ task.spawn(function()
                 pc.selectedMacro = (values[1] ~= NO_MACRO) and values[1] or ""
             end
             T.dropdown = T.tab:CreateDropdown({
-                Name = "Выбрать макрос", Options = values,
+                Name = "Macro", Options = values,
                 CurrentOption = { pc.selectedMacro ~= "" and pc.selectedMacro or NO_MACRO },
                 MultipleOptions = false,
                 Callback = function(o)
@@ -3429,77 +3454,61 @@ task.spawn(function()
         end
 
         T.tab:CreateButton({
-            Name = "Запись: старт / стоп",
+            Name = "Record",
             Callback = function()
                 if not buttonsAllowed() or not activate(id) then return end
                 if Recorder.active or Recorder.armed then Recorder.stop(false) else task.spawn(Recorder.start) end
             end,
         })
         T.tab:CreateButton({
-            Name = "Играть: старт / стоп",
+            Name = "Play",
             Callback = function()
                 if not buttonsAllowed() or not activate(id) then return end
-                if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
+                if Recorder.active or Recorder.armed then notify("Macros", "Recording", 3) return end
                 if Replay.playing then Replay.stop() else Replay.start(pc.selectedMacro) end
             end,
         })
-
-        if def.spawnLock then
-            T.tab:CreateDropdown({
-                Name = "Как ставить юниты",
-                Options = { "По позициям (Remote)", "По камере (клики)" },
-                CurrentOption = { (pc.clickMode == "Remote") and "По позициям (Remote)" or "По камере (клики)" },
-                MultipleOptions = false,
-                Callback = function(o)
-                    local m = optName(o)
-                    if m == "По позициям (Remote)" then
-                        pc.clickMode = "Remote"
-                        notify("Юниты", "По позициям: макрос повторяет вызовы сервера, камера не важна", 5)
-                    else
-                        pc.clickMode = "Roblox"
-                        notify("Юниты", "По камере: клики по экрану, как при записи", 5)
-                    end
-                    if State.mode == id then cfg.clickMode = pc.clickMode end
-                    saveAll()
-                end,
-            })
-            T.tab:CreateToggle({
-                Name = "Удалять лишние спавны при Play", CurrentValue = pc.spawnLock ~= false,
-                Callback = function(v) pc.spawnLock = v saveAll() end,
-            })
-        else
-            T.tab:CreateDropdown({
-                Name = "Способ нажатия",
-                Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { pc.clickMode or "Roblox" },
-                MultipleOptions = false,
-                Callback = function(o)
-                    local m = optName(o)
-                    if m == "Signal" and not firesignal then
-                        m = "Roblox"
-                        notify("Click", "Signal недоступен (нет firesignal) — Roblox", 4)
-                    elseif m == "Human" and not (HUMAN_OK and pcMode()) then
-                        m = "Roblox"
-                        notify("Click", "Human недоступен (нужен ПК и mousemoveabs) — Roblox", 4)
-                    else
-                        if m == "Human" then notify("Click", "Human: Roblox в полноэкранном режиме (F11)", 4) end
-                        if m == "Signal" then notify("Click", "Signal: кнопки интерфейса нажимаются событиями, без координат", 4) end
-                        if m == "Remote" then notify("Click", "Remote: повтор вызовов сервера (запись с Record Remotes)", 5) end
-                    end
-                    pc.clickMode = m
-                    if State.mode == id then cfg.clickMode = m end
-                    saveAll()
-                end,
-            })
+        if not def.spawnLock then
             T.tab:CreateButton({
-                Name = "Позиция (F6) — сохранить стартовую позицию",
+                Name = "Position",
                 Callback = function()
                     if not activate(id) then return end
                     Recorder.addPosition()
                 end,
             })
         end
+        T.tab:CreateDropdown({
+            Name = "Click Mode",
+            Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { pc.clickMode or "Roblox" },
+            MultipleOptions = false,
+            Callback = function(o)
+                local m = optName(o)
+                if m == "Signal" and not firesignal then
+                    m = "Roblox"
+                    notify("Click", "No firesignal -> Roblox", 4)
+                elseif m == "Human" and not (HUMAN_OK and pcMode()) then
+                    m = "Roblox"
+                    notify("Click", "Human needs PC + mousemoveabs -> Roblox", 4)
+                elseif m == "Human" then
+                    notify("Click", "Human: Roblox fullscreen (F11)", 4)
+                end
+                pc.clickMode = m
+                if State.mode == id then cfg.clickMode = m end
+                saveAll()
+            end,
+        })
+        if def.spawnLock then
+            T.tab:CreateToggle({
+                Name = "TP to Anchor", CurrentValue = pc.anchorTp ~= false,
+                Callback = function(v) pc.anchorTp = v saveAll() end,
+            })
+            T.tab:CreateToggle({
+                Name = "Remove other spawns", CurrentValue = pc.spawnLock ~= false,
+                Callback = function(v) pc.spawnLock = v saveAll() end,
+            })
+        end
         T.tab:CreateToggle({
-            Name = "Авто-запуск при входе в игру", CurrentValue = pc.autoExec and true or false,
+            Name = "Auto Execute", CurrentValue = pc.autoExec and true or false,
             Callback = function(v)
                 pc.autoExec = v
                 cfg.autoExecute = (PL.tabs.UNI.autoExec or PL.tabs.OFNTD.autoExec) and true or false
@@ -3508,46 +3517,48 @@ task.spawn(function()
             end,
         })
         T.tab:CreateToggle({
-            Name = "Авто-повтор в каждом матче", CurrentValue = pc.autoPlay and true or false,
+            Name = "Auto Replay", CurrentValue = pc.autoPlay and true or false,
             Callback = function(v) pc.autoPlay = v saveAll() end,
         })
 
         if def.spawnLock then
-            T.tab:CreateSection("Авто-функции")
+            local nums = { "1", "2", "3", "4", "5" }
             T.tab:CreateToggle({
-                Name = "AUTO SKIP — пропуск волн (Yes)", CurrentValue = pc.autoSkip and true or false,
+                Name = "Auto Skip", CurrentValue = pc.autoSkip and true or false,
                 Callback = function(v) pc.autoSkip = v saveAll() end,
             })
             T.tab:CreateToggle({
-                Name = "AUTO VOTE — голосование за карту", CurrentValue = pc.autoVote and true or false,
+                Name = "Auto Vote", CurrentValue = pc.autoVote and true or false,
                 Callback = function(v) pc.autoVote = v saveAll() end,
             })
             T.tab:CreateDropdown({
-                Name = "Сложность для Auto Vote", Options = { "Easy", "Nightmare" },
+                Name = "Night", Options = nums, CurrentOption = { tostring(pc.voteNight or "1") }, MultipleOptions = false,
+                Callback = function(o) pc.voteNight = optName(o) or "1" saveAll() end,
+            })
+            T.tab:CreateDropdown({
+                Name = "Level", Options = nums, CurrentOption = { tostring(pc.voteLevel or "1") }, MultipleOptions = false,
+                Callback = function(o) pc.voteLevel = optName(o) or "1" saveAll() end,
+            })
+            T.tab:CreateDropdown({
+                Name = "Difficulty", Options = { "Easy", "Nightmare" },
                 CurrentOption = { pc.voteDiff or "Easy" }, MultipleOptions = false,
                 Callback = function(o) pc.voteDiff = optName(o) or "Easy" saveAll() end,
             })
-            T.tab:CreateInput({
-                Name = "Номер игры для Auto Vote (1-5, пусто = не выбирать)",
-                PlaceholderText = "например 1", CurrentValue = tostring(pc.voteGame or ""),
-                RemoveTextAfterFocusLost = false,
-                Callback = function(txt) pc.voteGame = tostring(txt or "") saveAll() end,
-            })
             T.tab:CreateToggle({
-                Name = "AUTO MODIFIERS — выбор модификатора", CurrentValue = pc.autoMod and true or false,
+                Name = "Auto Modifiers", CurrentValue = pc.autoMod and true or false,
                 Callback = function(v) pc.autoMod = v saveAll() end,
             })
             T.tab:CreateDropdown({
-                Name = "Какой модификатор брать", Options = { "Макс. награда", "Мин. награда", "Good", "Naughty" },
-                CurrentOption = { pc.modMode or "Макс. награда" }, MultipleOptions = false,
-                Callback = function(o) pc.modMode = optName(o) or "Макс. награда" saveAll() end,
+                Name = "Modifier", Options = { "Max", "Min", "Good", "Naughty" },
+                CurrentOption = { pc.modMode or "Max" }, MultipleOptions = false,
+                Callback = function(o) pc.modMode = optName(o) or "Max" saveAll() end,
             })
             T.tab:CreateToggle({
-                Name = "AUTO SPEED — ускорение игры", CurrentValue = pc.autoSpeed and true or false,
+                Name = "Auto Speed", CurrentValue = pc.autoSpeed and true or false,
                 Callback = function(v) pc.autoSpeed = v saveAll() end,
             })
             T.tab:CreateDropdown({
-                Name = "Скорость", Options = { "1.5x", "2x" },
+                Name = "Speed", Options = { "1.5x", "2x" },
                 CurrentOption = { pc.speed or "2x" }, MultipleOptions = false,
                 Callback = function(o) pc.speed = optName(o) or "2x" saveAll() end,
             })
@@ -3562,7 +3573,7 @@ task.spawn(function()
 
     ---------------------------------------------- Settings
     SettingsTab:CreateSlider({
-        Name = "Размер окна", Range = { 50, 140 }, Increment = 2, Suffix = "%",
+        Name = "Window size", Range = { 50, 140 }, Increment = 2, Suffix = "%",
         CurrentValue = math.floor((cfg.uiScale or (pcMode() and 0.92 or 0.72)) * 100),
         Callback = function(v)
             cfg.uiScale = v / 100
@@ -3581,20 +3592,20 @@ task.spawn(function()
         Callback = function(v) cfg.antiAfk = v saveAll() end,
     })
     SettingsTab:CreateToggle({
-        Name = "Record Remotes (вызовы сервера)", CurrentValue = cfg.recordRemote,
+        Name = "Record Remotes", CurrentValue = cfg.recordRemote,
         Callback = function(v) cfg.recordRemote = v saveAll() end,
     })
     SettingsTab:CreateToggle({
-        Name = "Wait for money (Place / Upgrade)", CurrentValue = cfg.waitMoney,
+        Name = "Wait for money", CurrentValue = cfg.waitMoney,
         Callback = function(v) cfg.waitMoney = v saveAll() end,
     })
     SettingsTab:CreateToggle({
-        Name = "Click markers (точки кликов)", CurrentValue = cfg.showMarkers,
+        Name = "Click markers", CurrentValue = cfg.showMarkers,
         Callback = function(v) cfg.showMarkers = v saveAll() end,
     })
-    SettingsTab:CreateLabel("Игра: " .. GAME_NAME .. (PROFILE and "" or " (автоопределение)"))
+    SettingsTab:CreateLabel(GAME_NAME)
     SettingsTab:CreateSlider({
-        Name = "Калибровка Y кликов (px)", Range = { -60, 60 }, Increment = 1, Suffix = " px",
+        Name = "Click Y offset", Range = { -60, 60 }, Increment = 1, Suffix = " px",
         CurrentValue = math.clamp(cfg.clickOffsetY or 0, -60, 60),
         Callback = function(v) cfg.clickOffsetY = math.floor(v) saveAll() end,
     })
@@ -3602,16 +3613,16 @@ task.spawn(function()
     ---------------------------------------------- Anchor (точка карты)
     -- Карта в каждом матче может появляться в другом месте мира. Все позиции пишутся относительно ЯКОРЯ —
     -- детали самой карты (старт пути, спавн врагов). Обычно он находится сам; если нет — выбери его здесь.
-    SettingsTab:CreateSection("Anchor — точка карты (если позиции съезжают)")
-    local anchorLabel = SettingsTab:CreateLabel("Якорь: определяется при записи / запуске")
+    SettingsTab:CreateSection("Anchor")
+    local anchorLabel = SettingsTab:CreateLabel("Anchor: auto")
     local function showAnchorLabel()
         local cf, nm = currentAnchor()
         pcall(function()
-            anchorLabel:Set(cf and ("Якорь: %s (%s)"):format(tostring(nm), anchorQualityText(anchorQuality)) or "Якорь: не найден (карта не загружена?)")
+            anchorLabel:Set(cf and ("Anchor: %s (%s)"):format(tostring(nm), anchorQualityText(anchorQuality)) or "Anchor: none")
         end)
     end
     SettingsTab:CreateInput({
-        Name = "Anchor path (пусто = авто)", PlaceholderText = "например Map.Spawn",
+        Name = "Anchor path", PlaceholderText = "Map.Spawn (empty = auto)",
         CurrentValue = type(cfg.anchorPath) == "table" and table.concat(cfg.anchorPath, ".") or "",
         RemoveTextAfterFocusLost = false,
         Callback = function(txt)
@@ -3624,7 +3635,7 @@ task.spawn(function()
         end,
     })
     SettingsTab:CreateButton({
-        Name = "Anchor: показать найденные кандидаты",
+        Name = "Anchor: list",
         Callback = function()
             resetAnchor(nil)
             local list, weak = scanAnchors(true)
@@ -3639,7 +3650,7 @@ task.spawn(function()
         end,
     })
     SettingsTab:CreateButton({
-        Name = "Anchor: выбрать деталь под курсором (через 3 с)",
+        Name = "Anchor: pick (3s)",
         Callback = function()
             if Recorder.active or Replay.playing then notify("Anchor", "Сначала останови запись / макрос", 3) return end
             notify("Anchor", "Наведи курсор на деталь КАРТЫ (старт пути / спавн врагов). Беру через 3 сек", 3)
@@ -3667,7 +3678,7 @@ task.spawn(function()
         end,
     })
     SettingsTab:CreateButton({
-        Name = "Anchor: сбросить на авто",
+        Name = "Anchor: auto",
         Callback = function()
             if Recorder.active or Replay.playing then return end
             cfg.anchorPath = nil
