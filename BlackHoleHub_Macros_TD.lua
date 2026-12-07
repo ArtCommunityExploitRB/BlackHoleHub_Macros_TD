@@ -484,8 +484,17 @@ if PL.selectedMacro ~= nil or PL.autoPlay ~= nil then -- перенос из с�
 end
 for id in pairs(TABS) do
     PL.tabs[id] = mergeDefaults(type(PL.tabs[id]) == "table" and PL.tabs[id] or {}, {
-        selectedMacro = "", autoPlay = false, autoExec = cfg.autoExecute and true or false, clickMode = cfg.clickMode or "Roblox",
+        selectedMacro = "", autoPlay = false, autoExec = cfg.autoExecute and true or false,
+        -- OFNTD: юниты по умолчанию ставятся ПО ПОЗИЦИЯМ (Remote), в Universal — кликами
+        clickMode = (id == "OFNTD") and "Remote" or (cfg.clickMode or "Roblox"),
+        -- авто-функции (используются во вкладке OFNTD)
+        autoSkip = false, autoVote = false, voteDiff = "Easy", voteGame = "",
+        autoMod = false, modMode = "Макс. награда", autoSpeed = false, speed = "2x", spawnLock = true,
     })
+end
+if not PL.tabs.OFNTD.v3 then -- одноразово: во вкладке OFNTD юниты теперь по позициям (Remote)
+    PL.tabs.OFNTD.v3 = true
+    PL.tabs.OFNTD.clickMode = "Remote"
 end
 local pcfg -- настройки текущей вкладки (меняется в setMode)
 
@@ -1474,7 +1483,7 @@ local function showOverlay(kind)
 
         local b = mkBtn(270, -10, 10, isRec and Color3.fromRGB(170, 25, 25) or Color3.fromRGB(30, 130, 60), isRec and "● REC" or "▶ PLAY")
         recBtn = b
-        if isRec then
+        if isRec and not TABS[State.mode].spawnLock then
             -- POS: сохранить текущую позицию персонажа (точка маршрута) — F6 на ПК
             posBtn = mkBtn(270, -10, 50, Color3.fromRGB(40, 90, 170), pcMode() and "POSITION (F6)" or "POSITION")
             posBtn.Activated:Connect(function() Recorder.addPosition() end)
@@ -1857,7 +1866,7 @@ function Recorder.start()
     Recorder.manualSpawn = (lockTab and prev and type(prev.SpawnLock) == "table") and prev.SpawnLock or nil
     Recorder.spawnLock = nil
     Recorder.touchInfo = setmetatable({}, { __mode = "k" })
-    if cfg.recordRemote then pcall(installHook) end
+    if cfg.recordRemote or lockTab then pcall(installHook) end -- OFNTD: Remote нужен всегда (юниты по позициям)
 
     -- позицию персонажа тут НЕ пишем: запоминаем «исходное» молча (чтобы писать только
     -- реальное движение). Делается ДО любых хуков, поэтому сбой хука его не ломает.
@@ -1893,8 +1902,8 @@ function Recorder.start()
         overlayNote("⚠ якорь ненадёжный (" .. anchorQualityText(anchorQuality) .. ") — выбери точку карты в Settings → Anchor", 6)
     end
     print(("[BHL] Якорь карты: %s (%s)"):format(tostring(ancName), anchorQualityText(anchorQuality)))
-    if lockTab then
-        -- спавн, у которого стоит персонаж прямо сейчас (если он рядом); точнее — кнопкой POSITION
+    if lockTab and pcfg.spawnLock ~= false then
+        -- спавн, у которого стоит персонаж прямо сейчас (если он рядом)
         local sl = SpawnLock.remember()
         if sl and sl.Dist <= 80 then Recorder.spawnLock = sl end
     end
@@ -1903,7 +1912,7 @@ function Recorder.start()
     if not okh then warn("[BHL] hookRecorderSources:", errh) end
     -- камера пишется сразу — от неё зависят клики по карте
     if cam then addAction({ Kind = "Camera", CFrame = Recorder.lastCam, Fov = Recorder.lastFov }, true) end
-    notify("Запись", "● ИДЁТ ЗАПИСЬ «" .. name .. "». " .. (lockTab and "Спавн запоминается кнопкой POSITION" or "Спавн: кнопка POSITION") .. (pcMode() and " (F6)" or ""), 5)
+    notify("Запись", "● ИДЁТ ЗАПИСЬ «" .. name .. "»" .. (lockTab and "" or ". Спавн: кнопка POSITION" .. (pcMode() and " (F6)" or "")), 5)
     setStatus("● Запись: " .. name)
 end
 
@@ -2008,7 +2017,7 @@ function Recorder.finish(byUi)
             if data.SpawnLock then
                 notify("Запись", ("Спавн запомнен: «%s» ✔ (при Play остальные спавны удаляются, телепорта нет)"):format(tostring(data.SpawnLock.Name)), 5)
             else
-                notify("Запись", "⚠ Спавн НЕ запомнен — нажми POSITION рядом с нужным спавном", 7)
+                notify("Запись", "Спавн не запомнен (рядом нет спавнов) — лишние спавны при Play удаляться не будут", 6)
             end
         elseif data.StartPosition then
             notify("Запись", "Спавн в макросе: ✔ (при Play персонаж телепортируется туда)", 5)
@@ -2724,7 +2733,7 @@ function Replay.start(name)
 
     -- вкладка OFNTD: оставляем запомненный спавн, остальные спавны удаляем (сразу при Play).
     -- Делается ПОСЛЕ выбора якоря карты, чтобы случайно не удалить точку отсчёта.
-    if TABS[State.mode].spawnLock and macro.SpawnLock then
+    if TABS[State.mode].spawnLock and pcfg.spawnLock ~= false and macro.SpawnLock then
         currentAnchor()
         local removed, errSp, kept = SpawnLock.apply(macro.SpawnLock)
         if errSp then
@@ -2920,7 +2929,7 @@ track(UIS.InputBegan:Connect(function(input, gp)
             if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
             return
         elseif kn == "F6" then
-            Recorder.addPosition()
+            if not TABS[State.mode].spawnLock then Recorder.addPosition() end -- во вкладке OFNTD Position нет
             return
         end
     end
@@ -3011,6 +3020,196 @@ if cfg.autoExecute then task.defer(queueSelf, false) end
 -- Работает сразу при загрузке, не ждёт интерфейс.
 ---------------------------------------------------------------------
 local lastAutoStart = -100
+---------------------------------------------------------------------
+-- АВТО-ФУНКЦИИ вкладки OFNTD: Auto Skip / Auto Vote / Auto Modifiers / Auto Speed.
+-- Работают сами по себе (макрос не нужен) и смотрят на интерфейс игры: Top.SkipWave, Top.Modifiers,
+-- GameSelection, Top.Speed. Включаются переключателями во вкладке OFNTD.
+---------------------------------------------------------------------
+do
+    local last = {}
+    local function ready(key, sec)
+        local n = os.clock()
+        if n - (last[key] or -99) < sec then return false end
+        last[key] = n
+        return true
+    end
+
+    -- нажать кнопку интерфейса: сначала событиями кнопки, если их нет — настоящим кликом по центру
+    local function pressButton(btn)
+        if not btn or not btn.Parent then return false end
+        if fireButton(btn) then return true end
+        if not (VIM or humanMode()) then return false end
+        local pos = guiPoint(btn, 0.5, 0.5)
+        local a = { Button = 1, _pos = pos }
+        pressDown(a, pos)
+        task.delay(0.08, function() pressUp(a) end)
+        return true
+    end
+
+    -- «+30% TOKENS» -> 30, «x2.5 TOKENS» -> 250, «-20% COOKIES» -> -20
+    local function parseBonus(txt)
+        txt = tostring(txt or "")
+        local m = txt:match("[xX]%s*([%d%.]+)")
+        if m and tonumber(m) then return tonumber(m) * 100 end
+        local p = txt:match("([%+%-]?[%d%.]+)%s*%%")
+        return p and tonumber(p) or nil
+    end
+
+    local function cardText(card)
+        local parts = {}
+        for _, d in ipairs(card:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text ~= "" then parts[#parts + 1] = d.Text end
+        end
+        return table.concat(parts, " "), parts
+    end
+
+    -- окно выбора модификатора: Top.Modifiers; на событиях (Good / Naughty) — любое видимое окно со словом «modifier»
+    local lastScan, lastContainer = -10, nil
+    local function modifierContainer()
+        local top = PlayerGui:FindFirstChild("Top")
+        local m = top and top:FindFirstChild("Modifiers")
+        if m and isShown(m) then return m end
+        if lastContainer and lastContainer.Parent and isShown(lastContainer) then return lastContainer end
+        lastContainer = nil
+        if os.clock() - lastScan < 3 then return nil end
+        lastScan = os.clock()
+        local n = 0
+        for _, d in ipairs(PlayerGui:GetDescendants()) do
+            n = n + 1
+            if n > 6000 then break end
+            if d:IsA("GuiObject") and not d:IsA("GuiButton") then
+                local ln = d.Name:lower()
+                if ln:find("modifier", 1, true) and not ln:find("banner", 1, true) and isShown(d)
+                    and d:FindFirstChildWhichIsA("GuiButton", true) then
+                    lastContainer = d
+                    return d
+                end
+            end
+        end
+        return nil
+    end
+
+    local function pickModifier(container, mode)
+        local best, bestScore
+        local fallback, fallbackScore
+        for _, card in ipairs(container:GetChildren()) do
+            if card:IsA("GuiObject") and card.Visible then
+                local btn = card:FindFirstChild("Click")
+                if not (btn and btn:IsA("GuiButton")) then btn = card:FindFirstChildWhichIsA("GuiButton", true) end
+                local lk = card:FindFirstChild("Locked")
+                local locked = lk and lk:IsA("GuiObject") and lk.Visible
+                if btn and not locked then
+                    local all, parts = cardText(card)
+                    local score
+                    for _, t in ipairs(parts) do
+                        score = parseBonus(t) or score
+                    end
+                    local bonus = card:FindFirstChild("Bonus")
+                    if bonus and bonus:IsA("TextLabel") then score = parseBonus(bonus.Text) or score end
+                    score = score or 0
+                    local low = all:lower()
+                    if mode == "Good" or mode == "Naughty" then
+                        if low:find(mode:lower(), 1, true) and (not best) then best = { btn = btn, card = card } end
+                    end
+                    if mode == "Мин. награда" then
+                        if not fallbackScore or score < fallbackScore then fallback, fallbackScore = { btn = btn, card = card }, score end
+                    else
+                        if not fallbackScore or score > fallbackScore then fallback, fallbackScore = { btn = btn, card = card }, score end
+                    end
+                end
+            end
+        end
+        return best or fallback
+    end
+
+    local speedTries, speedLast, speedWarned = 0, 0, false
+    local votedAt, seenVote = -99, {}
+    local lastGsActive = 0
+
+    task.spawn(function()
+        while State.Alive do
+            task.wait(0.6)
+            local t = PL.tabs.OFNTD
+            if t and (t.autoSkip or t.autoVote or t.autoMod or t.autoSpeed) then
+                pcall(function()
+                    local top = PlayerGui:FindFirstChild("Top")
+
+                    -- AUTO SKIP: «Skip Wave?» -> YES
+                    if t.autoSkip and top then
+                        local sk = top:FindFirstChild("SkipWave")
+                        if sk and sk:IsA("GuiObject") and isShown(sk) then
+                            local yes = sk:FindFirstChild("Yes")
+                            if yes and yes:IsA("GuiButton") and ready("skip", 1.2) then pressButton(yes) end
+                        end
+                    end
+
+                    -- AUTO MODIFIERS: окно «CHOOSE MODIFIER» -> выбираем карточку по режиму
+                    if t.autoMod then
+                        local cont = modifierContainer()
+                        if cont and ready("mod", 2) and os.clock() - votedAt > 25 then
+                            local pick = pickModifier(cont, t.modMode)
+                            if pick and pressButton(pick.btn) then
+                                votedAt = os.clock()
+                                local title = pick.card:FindFirstChild("Title", true)
+                                notify("Auto Modifiers", "Выбрано: " .. tostring(title and title.Text or pick.card.Name), 3)
+                            end
+                        end
+                    end
+
+                    -- AUTO VOTE: окно выбора игры (GameSelection): [игра] -> [сложность] -> VOTE
+                    if t.autoVote then
+                        local gs = PlayerGui:FindFirstChild("GameSelection")
+                        if gs and gs.Enabled then
+                            local vote, diff, game
+                            local wantGame = tonumber(t.voteGame)
+                            for _, d in ipairs(gs:GetDescendants()) do
+                                if d:IsA("GuiButton") and isShown(d) then
+                                    local nm = d.Name
+                                    if nm == "Vote" then vote = d
+                                    elseif nm == t.voteDiff then diff = d
+                                    elseif wantGame and (nm:match("^Game0*(%d+)$") == tostring(wantGame) or nm == tostring(wantGame)) then game = d end
+                                end
+                            end
+                            if vote or diff or game then
+                                lastGsActive = os.clock()
+                                -- каждую кнопку жмём один раз за появление окна
+                                if game and not seenVote[game] then seenVote[game] = true pressButton(game)
+                                elseif diff and not seenVote[diff] then seenVote[diff] = true pressButton(diff)
+                                elseif vote and ready("vote", 2.5) then pressButton(vote) end
+                            end
+                        end
+                        if os.clock() - lastGsActive > 4 then seenVote = {} end
+                    end
+
+                    -- AUTO SPEED: кнопка скорости переключает 1x -> 1.5x -> 2x ... жмём пока не станет нужная
+                    if t.autoSpeed and top and inMatch() then
+                        local sp = top:FindFirstChild("Speed")
+                        local btn = sp and sp:FindFirstChildWhichIsA("GuiButton", true)
+                        local lbl = btn and btn:FindFirstChildWhichIsA("TextLabel", true)
+                        if btn and lbl and isShown(btn) then
+                            local cur = tostring(lbl.Text):lower():gsub("%s", "")
+                            local want = tostring(t.speed):lower()
+                            if cur == want then
+                                speedTries, speedWarned = 0, false
+                            elseif ready("speed", 0.9) then
+                                if os.clock() - speedLast > 30 then speedTries = 0 end
+                                speedLast = os.clock()
+                                speedTries = speedTries + 1
+                                if speedTries <= 6 then
+                                    pressButton(btn)
+                                elseif not speedWarned then
+                                    speedWarned = true
+                                    notify("Auto Speed", "Не удалось включить " .. tostring(t.speed) .. " (возможно, нет геймпасса)", 5)
+                                end
+                            end
+                        end
+                    end
+                end)
+            end
+        end
+    end)
+end
+
 -- какая вкладка запускает макрос сама: в OFNTD — сначала вкладка OFNTD, потом Universal; в других играх только Universal
 local function pickAutoTab()
     local order = (GAME_KEY == "OFNTD") and { "OFNTD", "UNI" } or { "UNI" }
@@ -3109,7 +3308,7 @@ task.spawn(function()
                     if not main:FindFirstChild("BHL_Scale") then
                         local sc = Instance.new("UIScale")
                         sc.Name = "BHL_Scale"
-                        sc.Scale = pcMode() and 0.78 or 0.6
+                        sc.Scale = cfg.uiScale or (pcMode() and 0.92 or 0.72)
                         sc.Parent = main
                     end
                     done = true
@@ -3192,16 +3391,16 @@ task.spawn(function()
         T.tab = Window:CreateTab(def.title, id == "OFNTD" and "gamepad-2" or "layers")
 
         T.tab:CreateSection(def.spawnLock
-            and "OFNTD — Position запоминает спавн, при Play остальные спавны удаляются (телепорта нет)"
-            or "Любые Tower Defense — отдельная папка макросов для каждой игры")
+            and "OFNTD — макросы (спавн запоминается при записи)"
+            or "Любые Tower Defense — макросы этой игры")
 
         T.tab:CreateInput({
-            Name = "Macros Name", PlaceholderText = "Название макроса",
+            Name = "Название макроса", PlaceholderText = "Введи имя и нажми «Создать»",
             RemoveTextAfterFocusLost = false,
             Callback = function(txt) T.newName = txt end,
         })
         T.tab:CreateButton({
-            Name = "Create",
+            Name = "Создать макрос",
             Callback = function()
                 if not activate(id) then return end
                 local n = createMacro(T.newName)
@@ -3216,7 +3415,7 @@ task.spawn(function()
                 pc.selectedMacro = (values[1] ~= NO_MACRO) and values[1] or ""
             end
             T.dropdown = T.tab:CreateDropdown({
-                Name = "Select", Options = values,
+                Name = "Выбрать макрос", Options = values,
                 CurrentOption = { pc.selectedMacro ~= "" and pc.selectedMacro or NO_MACRO },
                 MultipleOptions = false,
                 Callback = function(o)
@@ -3230,65 +3429,77 @@ task.spawn(function()
         end
 
         T.tab:CreateButton({
-            Name = "Record",
+            Name = "Запись: старт / стоп",
             Callback = function()
                 if not buttonsAllowed() or not activate(id) then return end
                 if Recorder.active or Recorder.armed then Recorder.stop(false) else task.spawn(Recorder.start) end
             end,
         })
         T.tab:CreateButton({
-            Name = "Play",
+            Name = "Играть: старт / стоп",
             Callback = function()
                 if not buttonsAllowed() or not activate(id) then return end
                 if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
                 if Replay.playing then Replay.stop() else Replay.start(pc.selectedMacro) end
             end,
         })
-        T.tab:CreateButton({
-            Name = def.spawnLock and "Position (F6) — запомнить спавн, где стоит персонаж" or "Position (F6) — сохранить стартовую позицию",
-            Callback = function()
-                if not activate(id) then return end
-                Recorder.addPosition()
-            end,
-        })
+
         if def.spawnLock then
-            T.tab:CreateButton({
-                Name = "Spawns: показать найденные спавны",
-                Callback = function()
-                    local list = spawnList()
-                    local lines = {}
-                    for i, sp in ipairs(list) do
-                        lines[#lines + 1] = ("%d. %s  [%s]"):format(i, sp.key:gsub("/", "."), sp.inst.ClassName)
+            T.tab:CreateDropdown({
+                Name = "Как ставить юниты",
+                Options = { "По позициям (Remote)", "По камере (клики)" },
+                CurrentOption = { (pc.clickMode == "Remote") and "По позициям (Remote)" or "По камере (клики)" },
+                MultipleOptions = false,
+                Callback = function(o)
+                    local m = optName(o)
+                    if m == "По позициям (Remote)" then
+                        pc.clickMode = "Remote"
+                        notify("Юниты", "По позициям: макрос повторяет вызовы сервера, камера не важна", 5)
+                    else
+                        pc.clickMode = "Roblox"
+                        notify("Юниты", "По камере: клики по экрану, как при записи", 5)
                     end
-                    print("[BHL] Спавны:\n" .. (#lines > 0 and table.concat(lines, "\n") or "(нет)"))
-                    notify("Spawns", #lines > 0 and table.concat(lines, "\n", 1, math.min(#lines, 6)) or "Спавнов не найдено", 7)
+                    if State.mode == id then cfg.clickMode = pc.clickMode end
+                    saveAll()
+                end,
+            })
+            T.tab:CreateToggle({
+                Name = "Удалять лишние спавны при Play", CurrentValue = pc.spawnLock ~= false,
+                Callback = function(v) pc.spawnLock = v saveAll() end,
+            })
+        else
+            T.tab:CreateDropdown({
+                Name = "Способ нажатия",
+                Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { pc.clickMode or "Roblox" },
+                MultipleOptions = false,
+                Callback = function(o)
+                    local m = optName(o)
+                    if m == "Signal" and not firesignal then
+                        m = "Roblox"
+                        notify("Click", "Signal недоступен (нет firesignal) — Roblox", 4)
+                    elseif m == "Human" and not (HUMAN_OK and pcMode()) then
+                        m = "Roblox"
+                        notify("Click", "Human недоступен (нужен ПК и mousemoveabs) — Roblox", 4)
+                    else
+                        if m == "Human" then notify("Click", "Human: Roblox в полноэкранном режиме (F11)", 4) end
+                        if m == "Signal" then notify("Click", "Signal: кнопки интерфейса нажимаются событиями, без координат", 4) end
+                        if m == "Remote" then notify("Click", "Remote: повтор вызовов сервера (запись с Record Remotes)", 5) end
+                    end
+                    pc.clickMode = m
+                    if State.mode == id then cfg.clickMode = m end
+                    saveAll()
+                end,
+            })
+            T.tab:CreateButton({
+                Name = "Позиция (F6) — сохранить стартовую позицию",
+                Callback = function()
+                    if not activate(id) then return end
+                    Recorder.addPosition()
                 end,
             })
         end
-        T.tab:CreateDropdown({
-            Name = "Click Mode (Roblox / Signal / Human / Remote)",
-            Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { pc.clickMode or "Roblox" },
-            MultipleOptions = false,
-            Callback = function(o)
-                local m = optName(o)
-                if m == "Signal" and not firesignal then
-                    m = "Roblox"
-                    notify("Click", "Signal недоступен (нет firesignal) — Roblox", 4)
-                elseif m == "Human" and not (HUMAN_OK and pcMode()) then
-                    m = "Roblox"
-                    notify("Click", "Human недоступен (нужен ПК и mousemoveabs) — Roblox", 4)
-                else
-                    if m == "Human" then notify("Click", "Human: Roblox в полноэкранном режиме (F11)", 4) end
-                    if m == "Signal" then notify("Click", "Signal: кнопки интерфейса нажимаются событиями, без координат", 4) end
-                    if m == "Remote" then notify("Click", "Remote: повтор вызовов сервера (макрос должен быть записан с Record Remotes)", 5) end
-                end
-                pc.clickMode = m
-                if State.mode == id then cfg.clickMode = m end
-                saveAll()
-            end,
-        })
         T.tab:CreateToggle({
-            Name = "Auto Execute", CurrentValue = pc.autoExec and true or false,
+            Name = "Авто-запуск при входе в игру", CurrentValue = pc.autoExec and true or false,
             Callback = function(v)
                 pc.autoExec = v
                 cfg.autoExecute = (PL.tabs.UNI.autoExec or PL.tabs.OFNTD.autoExec) and true or false
@@ -3297,9 +3508,50 @@ task.spawn(function()
             end,
         })
         T.tab:CreateToggle({
-            Name = "AutoPlay every match", CurrentValue = pc.autoPlay and true or false,
+            Name = "Авто-повтор в каждом матче", CurrentValue = pc.autoPlay and true or false,
             Callback = function(v) pc.autoPlay = v saveAll() end,
         })
+
+        if def.spawnLock then
+            T.tab:CreateSection("Авто-функции")
+            T.tab:CreateToggle({
+                Name = "AUTO SKIP — пропуск волн (Yes)", CurrentValue = pc.autoSkip and true or false,
+                Callback = function(v) pc.autoSkip = v saveAll() end,
+            })
+            T.tab:CreateToggle({
+                Name = "AUTO VOTE — голосование за карту", CurrentValue = pc.autoVote and true or false,
+                Callback = function(v) pc.autoVote = v saveAll() end,
+            })
+            T.tab:CreateDropdown({
+                Name = "Сложность для Auto Vote", Options = { "Easy", "Nightmare" },
+                CurrentOption = { pc.voteDiff or "Easy" }, MultipleOptions = false,
+                Callback = function(o) pc.voteDiff = optName(o) or "Easy" saveAll() end,
+            })
+            T.tab:CreateInput({
+                Name = "Номер игры для Auto Vote (1-5, пусто = не выбирать)",
+                PlaceholderText = "например 1", CurrentValue = tostring(pc.voteGame or ""),
+                RemoveTextAfterFocusLost = false,
+                Callback = function(txt) pc.voteGame = tostring(txt or "") saveAll() end,
+            })
+            T.tab:CreateToggle({
+                Name = "AUTO MODIFIERS — выбор модификатора", CurrentValue = pc.autoMod and true or false,
+                Callback = function(v) pc.autoMod = v saveAll() end,
+            })
+            T.tab:CreateDropdown({
+                Name = "Какой модификатор брать", Options = { "Макс. награда", "Мин. награда", "Good", "Naughty" },
+                CurrentOption = { pc.modMode or "Макс. награда" }, MultipleOptions = false,
+                Callback = function(o) pc.modMode = optName(o) or "Макс. награда" saveAll() end,
+            })
+            T.tab:CreateToggle({
+                Name = "AUTO SPEED — ускорение игры", CurrentValue = pc.autoSpeed and true or false,
+                Callback = function(v) pc.autoSpeed = v saveAll() end,
+            })
+            T.tab:CreateDropdown({
+                Name = "Скорость", Options = { "1.5x", "2x" },
+                CurrentOption = { pc.speed or "2x" }, MultipleOptions = false,
+                Callback = function(o) pc.speed = optName(o) or "2x" saveAll() end,
+            })
+        end
         T.status = T.tab:CreateLabel(statusText)
     end
 
@@ -3309,6 +3561,21 @@ task.spawn(function()
     SettingsTab = Window:CreateTab("Settings", "settings")
 
     ---------------------------------------------- Settings
+    SettingsTab:CreateSlider({
+        Name = "Размер окна", Range = { 50, 140 }, Increment = 2, Suffix = "%",
+        CurrentValue = math.floor((cfg.uiScale or (pcMode() and 0.92 or 0.72)) * 100),
+        Callback = function(v)
+            cfg.uiScale = v / 100
+            saveAll()
+            pcall(function()
+                for _, g in ipairs({ game:GetService("CoreGui"), PlayerGui }) do
+                    for _, d in ipairs(g:GetDescendants()) do
+                        if d:IsA("UIScale") and d.Name == "BHL_Scale" then d.Scale = cfg.uiScale end
+                    end
+                end
+            end)
+        end,
+    })
     SettingsTab:CreateToggle({
         Name = "Anti AFK", CurrentValue = cfg.antiAfk,
         Callback = function(v) cfg.antiAfk = v saveAll() end,
