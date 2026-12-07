@@ -3111,13 +3111,13 @@ do
     end
 
     -- обычные модификаторы = Top.Modifiers; ивентовые = любое другое окно со словом «modifier» (kind "E")
-    local function findContainers(onlyShown)
+    local function findContainers(onlyShown, generic)
         local res = {}
         local top = PlayerGui:FindFirstChild("Top")
         local m = top and top:FindFirstChild("Modifiers")
         if m and m:IsA("GuiObject") and (not onlyShown or isShown(m)) then res[#res + 1] = { c = m, kind = "N" } end
         local n = 0
-        for _, d in ipairs(PlayerGui:GetDescendants()) do
+        for _, d in ipairs(generic and PlayerGui:GetDescendants() or {}) do
             n = n + 1
             if n > 8000 then break end
             if d:IsA("GuiObject") and not d:IsA("GuiButton") and d ~= m then
@@ -3148,7 +3148,7 @@ do
 
     function State.scanMods()
         local total = 0
-        for _, r in ipairs(findContainers(false)) do total = total + learn(r.kind, r.c) end
+        for _, r in ipairs(findContainers(false, true)) do total = total + learn(r.kind, r.c) end
         return total
     end
 
@@ -3195,7 +3195,7 @@ do
 
                     -- MODIFIERS: сканируем окна (обычное и ивентовое отдельно), выбираем из отмеченных
                     if ready("modscan", 1.5) then
-                        for _, r in ipairs(findContainers(true)) do
+                        for _, r in ipairs(findContainers(true, t.autoMod and ready("evscan", 4))) do
                             learn(r.kind, r.c)
                             if t.autoMod and not rec and os.clock() - votedAt > 25 then
                                 local pick = pickModifier(r.c, r.kind == "N" and t.modSelN or t.modSelE)
@@ -3571,6 +3571,7 @@ task.spawn(function()
             Callback = function(v) pc.autoPlay = v saveAll() end,
         })
 
+        local okA, errA = pcall(function()
         if def.spawnLock then
             local nights, levels = { "1", "2", "3", "4", "5", "6", "7" }, { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" }
             T.tab:CreateToggle({
@@ -3635,12 +3636,23 @@ task.spawn(function()
                 Callback = function(o) pc.speed = optName(o) or "2x" saveAll() end,
             })
         end
+        end)
+        if not okA then
+            warn("[BHL] auto UI: " .. tostring(errA))
+            notify("UI error", tostring(errA):sub(1, 140), 10)
+        end
         T.status = T.tab:CreateLabel(statusText)
     end
 
     -- сначала вкладка, подходящая к текущей игре
     local orderIds = (State.mode == "OFNTD") and { "OFNTD", "UNI" } or { "UNI", "OFNTD" }
-    for _, id in ipairs(orderIds) do buildMacroTab(TABS[id]) end
+    for _, id in ipairs(orderIds) do
+        local okT, errT = pcall(buildMacroTab, TABS[id])
+        if not okT then
+            warn("[BHL] tab " .. id .. ": " .. tostring(errT))
+            notify("UI error", tostring(errT):sub(1, 140), 10)
+        end
+    end
     SettingsTab = Window:CreateTab("Settings", "settings")
 
     ---------------------------------------------- Settings
