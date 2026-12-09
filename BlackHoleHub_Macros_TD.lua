@@ -1,22 +1,38 @@
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
 
+local function findPlantPot()
+    -- 1) пробуем точный путь
+    local map = workspace:FindFirstChild("Map")
+    local decoration = map and map:FindFirstChild("Decoration")
+    local model = decoration and decoration:FindFirstChild("Model")
+    local exact = model and model:FindFirstChild("Meshes/Plant Pot Rectangular")
+    if exact and exact:IsA("BasePart") then
+        return exact
+    end
+
+    -- 2) универсальный поиск по имени
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") and d.Name:find("Plant Pot") then
+            return d
+        end
+    end
+
+    return nil
+end
+
 local function teleport()
     local char = player.Character
     if not char then return end
     local hrp = char:FindFirstChild("HumanoidRootPart")
     if not hrp then return end
 
-    -- путь: Workspace.Map.Decoration.Model.Meshes/Plant Pot Rectangular
-    local map = workspace:FindFirstChild("Map")
-    local decoration = map and map:FindFirstChild("Decoration")
-    local model = decoration and decoration:FindFirstChild("Model")
-    local part = model and model:FindFirstChild("Meshes/Plant Pot Rectangular")
-
+    local part = findPlantPot()
     if part then
         hrp.CFrame = part.CFrame + Vector3.new(0, 3, 0)
+        print("[Teleport] OK ->", part:GetFullName())
     else
-        warn("[Teleport] Plant Pot не найден. Проверь путь.")
+        warn("[Teleport] Plant Pot не найден в Workspace")
     end
 end
 
