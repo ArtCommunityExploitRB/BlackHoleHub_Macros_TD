@@ -7,17 +7,20 @@ local function teleport()
     local hrp = char:FindFirstChild("HumanoidRootPart")
     if not hrp then return end
 
+    -- путь: Workspace.Map.Decoration.Model.Meshes/Plant Pot Rectangular
     local map = workspace:FindFirstChild("Map")
-    local towerArea = map and map:FindFirstChild("TowerArea")
-    local part = towerArea and towerArea:FindFirstChild("Part")
+    local decoration = map and map:FindFirstChild("Decoration")
+    local model = decoration and decoration:FindFirstChild("Model")
+    local part = model and model:FindFirstChild("Meshes/Plant Pot Rectangular")
 
     if part then
         hrp.CFrame = part.CFrame + Vector3.new(0, 3, 0)
     else
-        warn("[Teleport] Map.TowerArea.Part не найден")
+        warn("[Teleport] Plant Pot не найден. Проверь путь.")
     end
 end
 
+-- GUI
 local gui = Instance.new("ScreenGui")
 gui.Name = "TpGui"
 gui.ResetOnSpawn = false
@@ -57,7 +60,7 @@ btn.BackgroundColor3 = Color3.fromRGB(0, 170, 90)
 btn.TextColor3 = Color3.new(1, 1, 1)
 btn.TextScaled = true
 btn.Font = Enum.Font.GothamBold
-btn.Text = "TP TO PART"
+btn.Text = "TP TO PLANT"
 btn.BorderSizePixel = 0
 btn.Parent = frame
 
