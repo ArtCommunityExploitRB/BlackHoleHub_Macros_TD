@@ -1103,11 +1103,25 @@ end
 function U.meaningful(o)
     if o:IsA("GuiButton") then return true end
     if o:IsA("TextLabel") then return o.Text ~= "" end
-    if o:IsA("ImageLabel") then return o.ImageTransparency < 1 end
+    if o:IsA("ImageLabel") then return (o.Image ~= "" and o.ImageTransparency < 1) or o.BackgroundTransparency < 1 end
     return o.BackgroundTransparency < 1
 end
 
 -- возвращает путь к самому «точному» элементу под курсором и смещение внутри него
+-- касание попало в штатные кнопки мобильного управления (джойстик, прыжок)
+function U.overTouchGui(x, y)
+    local tg = PlayerGui:FindFirstChild("TouchGui")
+    if not tg then return false end
+    local inset = GuiService:GetGuiInset()
+    for _, yy in ipairs({ y, y - inset.Y }) do
+        local ok, list = pcall(function() return PlayerGui:GetGuiObjectsAtPosition(x, yy) end)
+        if ok and list then
+            for _, o in ipairs(list) do if o:IsDescendantOf(tg) then return true end end
+        end
+    end
+    return false
+end
+
 function U.guiTargetAt(x, y)
     local vp = U.viewport()
     local inset = GuiService:GetGuiInset()
@@ -1948,6 +1962,7 @@ function Recorder.start()
     local anc, ancName = currentAnchor()
     local waitedAnchor = 0
     while (not anc or anchorQuality == "root" or anchorQuality == "weak") and waitedAnchor < 4 and State.Alive do
+        if waitedAnchor == 0 then notify("Запись", "Ищу карту… (до 4 с) — клики пока не пишутся", 3) end
         task.wait(0.5)
         waitedAnchor = waitedAnchor + 0.5
         anc, ancName = currentAnchor()
@@ -2035,10 +2050,10 @@ function Recorder.finish(byUi)
 
     local actions = Recorder.actions
     if byUi then
-        -- вырезаем клик по кнопке «Record» (последние 0.6 сек)
+        -- вырезаем клик по кнопке «Record» (последние 0.25 сек; сама кнопка обычно и так не пишется)
         local clean = {}
         for _, a in ipairs(actions) do
-            if not (a.Button and a.Time >= endT - 0.6) then clean[#clean + 1] = a end
+            if not (a.Button and a.Time >= endT - 0.25) then clean[#clean + 1] = a end
         end
         actions = clean
     end
@@ -2231,7 +2246,7 @@ end
 local function buildClick(input, ut, b, p, gp)
     local gui, go = U.guiTargetAt(p.x, p.y)
     -- тач, который съела игра и не привязан к кнопке (джойстик, прыжок) — пропускаем
-    if ut == Enum.UserInputType.Touch and gp and not gui then return false end
+    if ut == Enum.UserInputType.Touch and gp and not gui and U.overTouchGui(p.x, p.y) then return false end
 
     local a = { Kind = "Click", Button = b, Hold = 0, Rx = p.rx, Ry = p.ry, X = p.x, Y = p.y }
     if gui then
@@ -2258,7 +2273,17 @@ local function buildClick(input, ut, b, p, gp)
 end
 
 function U.onInput(input, down, gp)
-    if not Recorder.active then return end
+    if not Recorder.active then
+        -- запись ещё готовится (ищет карту до 4 с): клик в этот момент потерялся бы молча — говорим об этом
+        if Recorder.starting and down and U.buttonIndex(input.UserInputType) then
+            Recorder.log("клик НЕ записан: запись ещё запускается (ищу карту)")
+            if os.clock() - (Recorder.startWarn or 0) > 2 then
+                Recorder.startWarn = os.clock()
+                notify("Запись", "Ещё запускаюсь — подожди секунду и кликай", 2)
+            end
+        end
+        return
+    end
     local ut = input.UserInputType
 
     if ut == Enum.UserInputType.Keyboard then
@@ -2284,11 +2309,13 @@ function U.onInput(input, down, gp)
         Recorder.seen = Recorder.seen + 1
         if U.overUI(p.x, p.y) then
             Recorder.skipped.ui = Recorder.skipped.ui + 1
+            Recorder.log(("клик НЕ записан: над меню скрипта (%d,%d)"):format(p.x, p.y))
             return
         end
         local ok, a = pcall(buildClick, input, ut, b, p, gp)
         if ok and a == false then
             Recorder.skipped.touch = Recorder.skipped.touch + 1
+            Recorder.log(("касание НЕ записано: кнопки мобильного управления (%d,%d)"):format(p.x, p.y))
             return
         end
         if not ok or not a then
@@ -2297,6 +2324,7 @@ function U.onInput(input, down, gp)
             a = { Kind = "Click", Button = b, Hold = 0, Rx = p.rx, Ry = p.ry, X = p.x, Y = p.y }
         end
         addAction(a)
+        Recorder.log(("REC click %s %s (%d,%d)"):format(tostring(a.Kind), a.Gui and table.concat(a.Gui, ".") or "world", p.x, p.y))
         -- тач: у каждого пальца своя запись (раньше два пальца затирали друг друга)
         local pkey = (ut == Enum.UserInputType.Touch) and input or b
         Recorder.pendClick[pkey] = a
@@ -2695,6 +2723,34 @@ local function followMove()
     end
 end
 
+-- Постановка юнита кликом: если за 2.2 с в папке башен ничего не появилось — клик не сработал, повторяем (до 2 раз)
+function U.watchPlace(a, pos, n)
+    local troops = towersFolder()
+    if not troops then return end
+    local before = {}
+    for _, c in ipairs(troops:GetChildren()) do before[c] = true end
+    task.delay(2.2, function()
+        if not Replay.playing then return end
+        for _, c in ipairs(troops:GetChildren()) do
+            if not before[c] then return end -- юнит появился — всё хорошо
+        end
+        if n >= 2 then
+            Recorder.log("Place НЕ удалась после 3 попыток: " .. tostring(a.Name))
+            return
+        end
+        Recorder.log(("Place: юнит не появился, повторяю клик #%d (%s)"):format(n + 1, tostring(a.Name)))
+        if pcMode() then U.sendMove(pos) end
+        task.delay(0.06, function()
+            if not Replay.playing then return end
+            a._pos = pos
+            U.pressDown(a, pos)
+            a._downAt = os.clock()
+            task.delay(0.09, function() pressUp(a) end)
+            U.watchPlace(a, pos, n + 1)
+        end)
+    end)
+end
+
 local function runEntry(e)
     local a, f = e.a, e.f
     if f == "Position" then
@@ -2748,16 +2804,15 @@ local function runEntry(e)
                 return
             end
         end
-        local pos = a._pos
-        if not pos then
-            pos = U.resolveClick(a)
-            if pos then pos = pos + Replay.cal end
-        end
+        -- точку считаем заново в момент нажатия (камера / окно могли сдвинуться после ClickMove)
+        local pos = U.resolveClick(a)
+        if pos then pos = pos + Replay.cal else pos = a._pos end
         if not pos then
             Recorder.log("клик пропущен: не нашёл точку (" .. tostring(a.Gui and table.concat(a.Gui, ".") or a.Kind) .. ")")
             return
         end
         a._pos = pos
+        if a.Kind == "Place" then U.watchPlace(a, pos, 0) end
         if pcMode() then
             -- сначала курсор на точку, и только через кадр-два нажатие: иначе игра жмёт по старому месту
             U.sendMove(pos)
