@@ -2,10 +2,10 @@
     BlackHoleHub_Macros_TD  by  ART1XL1S      (UI: Rayfield)
     Макрорекордер для Tower Defense на Roblox. Две вкладки: «OFNTD» и «Universal TD» (у каждой своя папка макросов).
 
-    ПК: F8 = запись, F5 = запуск / стоп, F6 = Anchor (OFNTD) или Position (Universal).
+    ПК: F8 = запись, F5 = запуск / стоп, F6 = Position (Universal).
 
     OFNTD (режим Remote, по умолчанию):
-      1) Встань на парт карты (Map.Spawn) и нажми Anchor / F6 — парт запоминается НАВСЕГДА.
+      1) Якорь карты (Map.Spawn) находится сам, кнопок для него нет.
       2) Record — пишутся только вызовы сервера (поставить / улучшить / продать / цель / пропуск волны),
          позиции считаются от якоря, поэтому карта может появляться где угодно.
       3) Play — телепорт на середину парта-якоря, дальше действия идут по порядку: волна → секунда волны →
@@ -477,7 +477,7 @@ for id in pairs(TABS) do
         -- OFNTD: юниты по умолчанию ставятся ПО ПОЗИЦИЯМ (Remote), в Universal — кликами
         clickMode = (id == "OFNTD") and "Remote" or (cfg.clickMode or "Roblox"),
         -- авто-функции (используются во вкладке OFNTD)
-        autoSkip = false, autoVote = false, voteDiff = "Easy", voteNight = "1", voteLevel = "1", anchorTp = true,
+        autoSkip = false, autoVote = false, voteDiff = "Easy", voteNight = "1", voteLevel = "1",
         autoMod = false, modSelN = {}, modSelE = {}, modKnownN = {}, modKnownE = {}, autoSpeed = false, speed = "2x", spawnLock = true,
     })
 end
@@ -1334,6 +1334,38 @@ function Recorder.gameSpeed()
     return lb and tonumber(tostring(lb.Text):match("[%d%.]+")) or 1
 end
 
+-- ЛОГ: печатается в консоль, пишется в файл BlackHoleHub_Macros_TD/Debug.txt, копируется кнопкой «Copy Log»
+Recorder.logLines = {}
+function Recorder.log(msg)
+    local lines = Recorder.logLines
+    lines[#lines + 1] = ("%s %s"):format(os.date("%H:%M:%S"), tostring(msg))
+    if #lines > 400 then table.remove(lines, 1) end
+    print("[BHL] " .. tostring(msg))
+    if FS_OK and not Recorder.logQueued then
+        Recorder.logQueued = true
+        task.delay(1.5, function()
+            Recorder.logQueued = false
+            pcall(writefile, ROOT .. "/Debug.txt", table.concat(Recorder.logLines, "\n"))
+        end)
+    end
+end
+
+-- коротко: типы и значения аргументов вызова (для лога)
+function Recorder.argText(...)
+    local out = {}
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        local ty = typeof(v)
+        if ty == "Vector3" then out[i] = ("V3(%.1f,%.1f,%.1f)"):format(v.X, v.Y, v.Z)
+        elseif ty == "CFrame" then out[i] = ("CF(%.1f,%.1f,%.1f)"):format(v.X, v.Y, v.Z)
+        elseif ty == "Instance" then out[i] = "Inst:" .. v.Name
+        elseif ty == "string" or ty == "number" or ty == "boolean" then out[i] = tostring(v):sub(1, 30)
+        elseif ty == "table" then out[i] = "table#" .. #v
+        else out[i] = ty end
+    end
+    return table.concat(out, ", ")
+end
+
 -- Remote-запись (OFNTD): в макрос идут только вызовы сервера и появление / удаление юнитов
 Recorder.keepKinds = { Remote = true, UnitAdded = true, UnitRemoved = true }
 function Recorder.remoteAllowed(path)
@@ -1724,10 +1756,21 @@ genv.BHL_RemoteLogger = function(remote, method, ...)
         local cn = remote.ClassName
         if cn ~= "RemoteEvent" and cn ~= "RemoteFunction" and cn ~= "UnreliableRemoteEvent" then return end
         local path = U.instPath(remote)
-        if not path or U.isExcludedRemotePath(path) or not Recorder.remoteAllowed(path) then return end
+        if not path or U.isExcludedRemotePath(path) then return end
+        if not Recorder.remoteAllowed(path) then -- остальные вызовы не пишем, но в лог — чтобы видеть весь ход игры
+            local nm = path[#path]
+            Recorder.seenOther = Recorder.seenOther or {}
+            Recorder.seenOther[nm] = (Recorder.seenOther[nm] or 0) + 1
+            if Recorder.seenOther[nm] <= 2 then
+                Recorder.log(("skip %s:%s(%s)"):format(nm, method, Recorder.argText(table.unpack(packed, 1, packed.n))))
+            end
+            return
+        end
         local args = {}
         for i = 1, packed.n do args[i] = U.ser(packed[i]) end
         local act = addAction({ Kind = "Remote", Remote = path, Method = method, N = packed.n, Args = args })
+        Recorder.remoteCount = (Recorder.remoteCount or 0) + 1
+        Recorder.log(("REC %s:%s(%s)"):format(path[#path], method, Recorder.argText(table.unpack(packed, 1, packed.n))))
         local m0 = act.Money
         if m0 then -- цена покупки = на сколько упали деньги (доход может только занизить её)
             task.delay(0.7, function()
@@ -1887,6 +1930,12 @@ function Recorder.start()
     Recorder.speed = Recorder.gameSpeed()
     Recorder.touchInfo = setmetatable({}, { __mode = "k" })
     if cfg.recordRemote or lockTab then pcall(installHook) end -- OFNTD: Remote нужен всегда (юниты по позициям)
+    Recorder.remoteCount = 0
+    if lockTab and pcfg.clickMode == "Remote" and not genv.BHL_HookInstalled then
+        notify("Запись", "Нет hookmetamethod — Remote не записать. Пишу клики (Click Mode Roblox)", 7)
+        Recorder.log("hook NOT installed -> click recording")
+        Recorder.remoteOnly = false
+    end
 
     -- позицию персонажа тут НЕ пишем: запоминаем «исходное» молча (чтобы писать только
     -- реальное движение). Делается ДО любых хуков, поэтому сбой хука его не ломает.
@@ -1919,7 +1968,7 @@ function Recorder.start()
     if Space.mode ~= "Map" then
         overlayNote("⚠ нет якоря карты — позиции абсолютные", 5)
     elseif anchorQuality == "root" or anchorQuality == "weak" then
-        overlayNote("⚠ якорь ненадёжный (" .. U.anchorQualityText(anchorQuality) .. ") — нажми Anchor (F6) на парте карты", 6)
+        overlayNote("⚠ якорь ненадёжный (" .. U.anchorQualityText(anchorQuality) .. ") — позиции могут съехать", 6)
     end
     print(("[BHL] Якорь карты: %s (%s)"):format(tostring(ancName), U.anchorQualityText(anchorQuality)))
     if lockTab and pcfg.spawnLock ~= false then
@@ -2020,6 +2069,12 @@ function Recorder.finish(byUi)
     data.StartPositionManual = (data.StartPosition ~= nil) and true or nil -- задана вручную кнопкой POSITION
     data.Tab = State.mode
     data.RecordedSpeed = Recorder.speed
+    Recorder.seenOther = nil
+    Recorder.log(("SAVE %s: actions=%d remotes=%d anchor=%s (%s) mode=%s"):format(tostring(Recorder.name), #actions,
+        Recorder.remoteCount or 0, tostring(Recorder.anchorName), tostring(Recorder.anchorQuality), tostring(Recorder.remoteOnly and "Remote" or "Click")))
+    if Recorder.remoteOnly and (Recorder.remoteCount or 0) == 0 then
+        notify("Запись", "⚠ Ни одного Remote не записано — смотри Copy Log", 8)
+    end
     data.Mode = Recorder.remoteOnly and "Remote" or nil
     if TABS[State.mode].spawnLock then
         data.StartPosition, data.StartPositionManual = nil, nil -- OFNTD: автотелепорта нет
@@ -2075,37 +2130,6 @@ track(RunService.Heartbeat:Connect(function()
         end
     end
 end))
-
--- ANCHOR (F6 в OFNTD): запомнить деталь карты под персонажем как якорь
-function Recorder.setAnchor()
-    if Recorder.active or Replay.playing then notify("Anchor", "Stop first", 3) return end
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then notify("Anchor", "No character", 3) return end
-    local filter = { char }
-    for _, gf in ipairs(U.ghostFolders()) do filter[#filter + 1] = gf end
-    local inst
-    for _ = 1, 5 do
-        rayParams.FilterDescendantsInstances = filter
-        local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -80, 0), rayParams)
-        if not hit then break end
-        local m = hit.Instance:FindFirstAncestorOfClass("Model")
-        if m and m:FindFirstChildOfClass("Humanoid") then
-            filter[#filter + 1] = m
-        else
-            inst = hit.Instance
-            break
-        end
-    end
-    if not inst then notify("Anchor", "No part under you", 3) return end
-    local p = U.pathFromWorkspace(inst)
-    if not p then notify("Anchor", "Bad part", 3) return end
-    pcfg.anchorPath, cfg.anchorPath = p, p
-    U.resetAnchor(nil)
-    U.writeJson(PLAYER_FILE, PL)
-    U.writeJson(SETTINGS_FILE, cfg)
-    notify("Anchor", "Saved: " .. table.concat(p, "."), 4)
-end
 
 -- POSITION: при записи — точка маршрута (персонаж придёт сюда при повторе);
 -- вне записи — задаёт СТАРТОВУЮ позицию выбранного макроса (персонаж встанет сюда перед запуском)
@@ -2176,7 +2200,7 @@ function Recorder.addPosition()
         local cf = worldCf
         if mode == "Map" then
             local a = currentAnchor()
-            if not a then notify("Position", "Нет якоря карты — встань в матче и нажми Anchor", 5) return end
+            if not a then notify("Position", "Нет якоря карты — встань в матче (карта должна быть загружена)", 5) return end
             cf = a:ToObjectSpace(cf)
             if not hasActions or not U.pathValid(macro.AnchorPath) then
                 macro.AnchorPath, macro.Anchor, macro.AnchorQuality = anchorPath, anchorName, anchorQuality
@@ -2594,17 +2618,24 @@ function U.keyOf(a)
 end
 
 function U.fireRemote(a)
-    if type(a.Remote) ~= "table" or U.isExcludedRemotePath(a.Remote) then return end
+    if type(a.Remote) ~= "table" or U.isExcludedRemotePath(a.Remote) then return false end
     local remote = U.resolvePath(a.Remote)
-    if not remote then return end
+    local nm = tostring(a.Remote[#a.Remote])
+    if not remote then Recorder.log("PLAY " .. nm .. ": remote не найден") return false end
     local args = {}
     local n = a.N or #a.Args
     for i = 1, n do args[i] = U.deser(a.Args[i]) end
+    local text = Recorder.argText(unpack(args, 1, n))
     if a.Method == "InvokeServer" then
-        task.spawn(function() pcall(function() remote:InvokeServer(unpack(args, 1, n)) end) end)
+        task.spawn(function()
+            local ok, res = pcall(function() return remote:InvokeServer(unpack(args, 1, n)) end)
+            Recorder.log(("PLAY %s(%s) -> %s %s"):format(nm, text, ok and "ok" or "ERR", tostring(res)))
+        end)
     else
-        pcall(function() remote:FireServer(unpack(args, 1, n)) end)
+        local ok, err = pcall(function() remote:FireServer(unpack(args, 1, n)) end)
+        Recorder.log(("PLAY %s(%s) -> %s"):format(nm, text, ok and "sent" or ("ERR " .. tostring(err))))
     end
+    return true
 end
 
 -- Нажатие кнопки интерфейса событиями (без координат): Down / Up / Click / Activated
@@ -2628,39 +2659,6 @@ function U.snapTo(cf)
     if not ok then hrp.CFrame = cf end
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.AssemblyAngularVelocity = Vector3.zero
-    return true
-end
-
--- OFNTD: встать на СЕРЕДИНУ сохранённого парта-якоря (при каждом Play). Один телепорт + две проверки, без хождения
-function Replay.tpAnchor()
-    local inst
-    local t0 = os.clock()
-    repeat
-        inst = U.pathValid(pcfg.anchorPath) and resolveFrom(workspace, pcfg.anchorPath) or nil
-        if not (inst and inst:IsA("BasePart")) then
-            inst = nil
-            currentAnchor()
-            if anchorPart and anchorPart:IsA("BasePart") and anchorQuality ~= "weak" and anchorQuality ~= "root" then inst = anchorPart end
-        end
-        if not inst then task.wait(0.5) end
-    until inst or os.clock() - t0 > 5 or not State.Alive
-    if not inst then return false end
-    local function target()
-        local ch = LocalPlayer.Character
-        local hr = ch and ch:FindFirstChild("HumanoidRootPart")
-        local hm = ch and ch:FindFirstChildOfClass("Humanoid")
-        if not hr or not inst.Parent then return nil end
-        return inst.Position + Vector3.new(0, inst.Size.Y / 2 + (hm and hm.HipHeight or 2) + hr.Size.Y / 2 + 0.5, 0), hr
-    end
-    local tp = target()
-    if not tp or not U.snapTo(CFrame.new(tp)) then return false end
-    for _, delay in ipairs({ 0.8, 1.8 }) do
-        task.delay(delay, function()
-            if not Replay.playing then return end
-            local tp2, hr = target()
-            if tp2 and (hr.Position - tp2).Magnitude > 6 then U.snapTo(CFrame.new(tp2)) end
-        end)
-    end
     return true
 end
 
@@ -2755,9 +2753,31 @@ local function runEntry(e)
             pos = U.resolveClick(a)
             if pos then pos = pos + Replay.cal end
         end
-        if pos then a._pos = pos U.pressDown(a, pos) end
+        if not pos then
+            Recorder.log("клик пропущен: не нашёл точку (" .. tostring(a.Gui and table.concat(a.Gui, ".") or a.Kind) .. ")")
+            return
+        end
+        a._pos = pos
+        if pcMode() then
+            -- сначала курсор на точку, и только через кадр-два нажатие: иначе игра жмёт по старому месту
+            U.sendMove(pos)
+            a._pend = true
+            task.delay(0.04, function()
+                a._pend = false
+                if Replay.playing then U.pressDown(a, pos) a._downAt = os.clock() end
+            end)
+        else
+            U.pressDown(a, pos)
+            a._downAt = os.clock()
+        end
     elseif f == "ClickUp" then
-        pressUp(a)
+        -- отпускаем не раньше чем через 0.07 с после нажатия (иначе при лагах нажатие и отпускание в одном кадре = клик теряется)
+        local function release()
+            if a._pend then task.delay(0.03, release) return end
+            local w = 0.07 - (os.clock() - (a._downAt or 0))
+            if w > 0 then task.delay(w, function() pressUp(a) end) else pressUp(a) end
+        end
+        release()
     end
 end
 
@@ -2919,7 +2939,7 @@ function Replay.start(name)
             if Recorder.active or Recorder.armed or not State.Alive then return end
         end
         if acf and anchorQuality ~= "macro" then
-            notify("Macros", ("Якорь из макроса «%s» не найден — беру «%s» (%s). Если позиции съезжают, нажми Anchor (F6) на парте и перезапиши макрос"):format(
+            notify("Macros", ("Якорь из макроса «%s» не найден — беру «%s» (%s). Если позиции съезжают, перезапиши макрос в матче"):format(
                 tostring(macro.Anchor), tostring(aname), U.anchorQualityText(anchorQuality)), 8)
         end
         print(("[BHL] Якорь повтора: %s (%s)"):format(tostring(aname), U.anchorQualityText(anchorQuality)))
@@ -2935,15 +2955,6 @@ function Replay.start(name)
         else
             notify("Спавн", ("Оставлен «%s», удалено лишних спавнов: %d"):format(tostring(kept), removed), 4)
         end
-    end
-
-    -- OFNTD: при каждом Play встаём на середину сохранённого парта (Anchor)
-    if TABS[State.mode].spawnLock and pcfg.anchorTp ~= false then
-        Replay.starting = true
-        local okTp = Replay.tpAnchor()
-        Replay.starting = false
-        if not State.Alive or Recorder.active or Recorder.armed then return end
-        if not okTp then notify("Anchor", "Парт не найден — нажми Anchor / F6 на нужном парте", 5) end
     end
 
     local tl = U.buildTimeline(macro.Actions, remoteMode)
@@ -3073,17 +3084,36 @@ function Replay.start(name)
             return not (obj and isShown(obj))
         end
 
+        -- синхронизация по волнам: действие ждёт свою волну и секунду волны (как в Remote-повторе),
+        -- поэтому клики не уезжают, даже если матч стартовал позже / раньше, чем при записи
+        local recSp = math.max(tonumber(macro.RecordedSpeed) or 1, 0.1)
+        local lastW, waveClock = curWave(), os.clock()
+        local function waveNotReady(a)
+            if a._noWait then return false end
+            local aw, wv = tonumber(a.Wave) or 0, curWave()
+            if aw <= 0 or wv <= 0 or wv > aw then return false end
+            if wv < aw then return true end
+            local k = math.max(Recorder.gameSpeed(), 0.1) / recSp
+            return (os.clock() - waveClock) * k < (a.WaveTime or 0)
+        end
+
         Replay.conn = RunService.Heartbeat:Connect(function(dt)
             if not Replay.playing or Replay.token ~= myToken then return end
+            local wNow = curWave()
+            if wNow ~= lastW then lastW, waveClock = wNow, os.clock() end
             local now = os.clock() - Replay.t0
             followMove()
             local e = tl[i]
-            local blocked, needA, haveM = false, nil, nil
+            local blocked, needA, haveM, byWave = false, nil, nil, false
             while e and e.t <= now do
                 if e.f == "ClickMove" then
                     local bad, m = unaffordable(e.a)
                     if bad then blocked, needA, haveM = true, e.a, m break end
                     if guiNotReady(e.a) then blocked, needA, haveM = true, e.a, nil break end
+                end
+                if (e.f == "ClickMove" or e.f == "KeyDown") and waveNotReady(e.a) then
+                    blocked, needA, haveM, byWave = true, e.a, nil, true
+                    break
                 end
                 local ok, err = pcall(runEntry, e)
                 if not ok then warn("[BHL] action error:", err) end
@@ -3092,14 +3122,16 @@ function Replay.start(name)
             end
             if blocked then
                 blockedSince = blockedSince or os.clock()
-                if os.clock() - blockedSince > (needA.Kind == "Vote" and 25 or 120) then
+                if os.clock() - blockedSince > (byWave and 300 or (needA.Kind == "Vote" and 25 or 120)) then
                     needA._noWait = true -- ждали слишком долго — жмём как есть
                     blockedSince = nil
                 else
                     Replay.t0 = Replay.t0 + dt -- время макроса стоит, пока не хватает денег
                     if os.clock() - lastStatus > 0.5 then
                         lastStatus = os.clock()
-                        if needA.Kind == "Vote" then
+                        if byWave then
+                            setStatus(("⏳ жду волну %d (сейчас %d)"):format(needA.Wave or 0, curWave()))
+                        elseif needA.Kind == "Vote" then
                             setStatus("⏳ жду окно выбора (Vote / модификатор)")
                         else
                             setStatus(("⏳ жду деньги: нужно $%d, есть $%d"):format(needA.Cost or 0, haveM or 0))
@@ -3137,7 +3169,7 @@ track(UIS.InputBegan:Connect(function(input, gp)
             if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
             return
         elseif kn == "F6" then
-            if TABS[State.mode].spawnLock then Recorder.setAnchor() else Recorder.addPosition() end
+            if not TABS[State.mode].spawnLock then Recorder.addPosition() end
             return
         end
     end
@@ -3693,13 +3725,6 @@ task.spawn(function()
                 end,
             })
         end
-        T.tab:CreateButton({
-            Name = "Anchor",
-            Callback = function()
-                if not activate(id) then return end
-                Recorder.setAnchor()
-            end,
-        })
         T.tab:CreateDropdown({
             Name = "Click Mode",
             Options = { "Roblox", "Signal", "Human", "Remote" }, CurrentOption = { pc.clickMode or "Roblox" },
@@ -3722,10 +3747,6 @@ task.spawn(function()
         })
         if def.spawnLock then
             T.tab:CreateToggle({
-                Name = "TP to Anchor", CurrentValue = pc.anchorTp ~= false,
-                Callback = function(v) pc.anchorTp = v saveAll() end,
-            })
-            T.tab:CreateToggle({
                 Name = "Remove other spawns", CurrentValue = pc.spawnLock ~= false,
                 Callback = function(v) pc.spawnLock = v saveAll() end,
             })
@@ -3742,6 +3763,18 @@ task.spawn(function()
         T.tab:CreateToggle({
             Name = "Auto Replay", CurrentValue = pc.autoPlay and true or false,
             Callback = function(v) pc.autoPlay = v saveAll() end,
+        })
+        T.tab:CreateButton({
+            Name = "Copy Log",
+            Callback = function()
+                local txt = table.concat(Recorder.logLines, "\n")
+                if setclipboard and #txt > 0 then
+                    setclipboard(txt)
+                    notify("Log", "Скопирован (" .. #Recorder.logLines .. " строк)", 3)
+                else
+                    notify("Log", "Файл: BlackHoleHub_Macros_TD/Debug.txt", 5)
+                end
+            end,
         })
 
         local okA, errA = pcall(function()
