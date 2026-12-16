@@ -1,19 +1,19 @@
 --[[
     BlackHoleHub_Macros_TD  by  ART1XL1S      (UI: Rayfield)
-    Макрорекордер для Tower Defense на Roblox. Две вкладки: «OFNTD» и «Universal TD» (у каждой своя папка макросов).
+    Макрорекордер для Tower Defense на Roblox. Две вкладки: «Legacy FNTD» и «Universal TD» (у каждой своя папка макросов).
 
     ПК: F8 = запись, F5 = запуск / стоп, F6 = Position (Universal).
 
-    OFNTD (режим Remote, по умолчанию):
+    Legacy FNTD (Наследие пяти ночей, режим Remote по умолчанию):
       1) Якорь карты (Map.Spawn) находится сам, кнопок для него нет.
-      2) Record — пишутся только вызовы сервера (поставить / улучшить / продать / цель / пропуск волны),
+      2) Record — пишутся только вызовы сервера (поставить / улучшить / продать / цель),
          позиции считаются от якоря, поэтому карта может появляться где угодно.
-      3) Play — телепорт на середину парта-якоря, дальше действия идут по порядку: волна → секунда волны →
+      3) Play — персонаж никуда не телепортируется; действия идут по порядку: волна → секунда волны →
          деньги → вызов; покупка проверяется, апгрейды привязаны к своему юниту.
       Click Mode «Roblox / Signal / Human» = повтор кликами по камере (как раньше).
-      Auto Skip / Vote / Modifiers / Speed работают сами по себе (во время записи молчат).
+      Auto Vote (игра, ночь, сложность) и Auto Speed работают сами по себе (во время записи молчат).
 
-    Файлы: BlackHoleHub_Macros_TD/Player (настройки), BlackHoleHub_Macros_TD/Macros/OFNTD и Macros/Universal/<игра>.
+    Файлы: BlackHoleHub_Macros_TD/Player (настройки), BlackHoleHub_Macros_TD/Macros/LegacyFNTD и Macros/Universal/<игра>.
     Для Auto Execute: SELF_URL (raw-ссылка на файл) ИЛИ файл BlackHoleHub_Macros_TD/BlackHoleHub_Macros_TD.lua
 ]]
 
@@ -49,7 +49,7 @@ local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
 
 ---------------------------------------------------------------------
 -- АДАПТЕР ИГРЫ. Скрипт работает в ЛЮБЫХ TD:
---  • для известных игр есть профиль (LTTD, OFNTD),
+--  • для известных игр есть профиль (LTTD, Legacy FNTD),
 --  • для остальных всё определяется автоматически по типичным названиям
 --    (папка башен, значение волны, надпись с деньгами, точка карты, кнопки).
 ---------------------------------------------------------------------
@@ -76,15 +76,16 @@ local PROFILES = {
         ghosts = { "PlacingModels" },
     },
     {
-        key = "OFNTD", name = "OFNTD",
-        places = { [136111221974160] = true, [108020068529535] = true },
-        match = { [136111221974160] = true },
+        -- Наследие пяти ночей: лобби 105214520989640, матч 101431280897474
+        key = "LFNTD", name = "Legacy FNTD",
+        places = { [105214520989640] = true, [101431280897474] = true },
+        match = { [101431280897474] = true },
         towers = { "Towers" },
         wave = { { "Values", "Wave" } },
         state = { "Values" },
         money = { { "Top", "Money" } },
         anchors = { { "Map", "Spawn" }, { "Map", "PathPart" } },
-        ghosts = { "TowerHelpers", "Visuals" },
+        ghosts = { "Visuals", "TowerHelpers" },
     },
 }
 
@@ -373,23 +374,23 @@ local PLAYER_DIR    = ROOT .. "/Player"
 local MACROS_ROOT   = ROOT .. "/Macros"
 local MACROS_DIR -- папка макросов ТЕКУЩЕЙ вкладки (выставляется в setMode)
 -- Две вкладки с раздельными папками, чтобы макросы не смешивались:
---   Universal TD — любые TD-игры (Macros/Universal/<игра>), OFNTD — только OFNTD (Macros/OFNTD)
+--   Universal TD — любые TD-игры (Macros/Universal/<игра>), Legacy FNTD — только Legacy FNTD (Macros/LegacyFNTD)
 local TABS = {
     UNI   = { id = "UNI",   title = "Universal TD" },
-    OFNTD = { id = "OFNTD", title = "OFNTD", spawnLock = true },
+    LFNTD = { id = "LFNTD", title = "Legacy FNTD", spawnLock = true },
 }
 function U.tabDir(id)
-    if id == "OFNTD" then return MACROS_ROOT .. "/OFNTD" end
+    if id == "LFNTD" then return MACROS_ROOT .. "/LegacyFNTD" end
     return MACROS_ROOT .. "/Universal/" .. GAME_KEY
 end
-State.mode = (GAME_KEY == "OFNTD") and "OFNTD" or "UNI" -- какая вкладка активна (последняя, где что-то нажали)
+State.mode = (GAME_KEY == "LFNTD") and "LFNTD" or "UNI" -- какая вкладка активна (последняя, где что-то нажали)
 local SETTINGS_FILE = PLAYER_DIR .. "/Settings.json"
 local PLAYER_FILE   = PLAYER_DIR .. "/Player.json"
 local MAIN_FILE     = ROOT .. "/BlackHoleHub_Macros_TD.lua"
 
 local FS_OK = (writefile and readfile and isfile and isfolder and makefolder) and true or false
 if FS_OK then
-    for _, d in ipairs({ ROOT, PLAYER_DIR, MACROS_ROOT, MACROS_ROOT .. "/Universal", U.tabDir("UNI"), U.tabDir("OFNTD") }) do
+    for _, d in ipairs({ ROOT, PLAYER_DIR, MACROS_ROOT, MACROS_ROOT .. "/Universal", U.tabDir("UNI"), U.tabDir("LFNTD") }) do
         if not isfolder(d) then pcall(makefolder, d) end
     end
 end
@@ -415,10 +416,10 @@ if FS_OK and listfiles then
             end
         end
     end)
-    -- макросы из прежней общей папки Macros/<игра> -> вкладка Universal TD (если игра не OFNTD)
+    -- макросы из прежней общей папки Macros/<игра> -> вкладка Universal TD (если игра не Legacy FNTD)
     pcall(function()
         local legacy = MACROS_ROOT .. "/" .. GAME_KEY
-        if GAME_KEY == "OFNTD" or not isfolder(legacy) then return end
+        if GAME_KEY == "LFNTD" or not isfolder(legacy) then return end
         for _, f in ipairs(listfiles(legacy)) do
             local nm = tostring(f):match("([^/\\]+)$")
             if nm and (nm:match("%.json$") or nm:match("%.bak$")) then
@@ -467,24 +468,20 @@ cfg = U.mergeDefaults(U.readJson(SETTINGS_FILE, {}), {
 local PL = U.readJson(PLAYER_FILE, {})
 if type(PL.tabs) ~= "table" then PL.tabs = {} end
 if PL.selectedMacro ~= nil or PL.autoPlay ~= nil then -- перенос из старого формата (одна вкладка)
-    local tid = (GAME_KEY == "OFNTD") and "OFNTD" or "UNI"
+    local tid = (GAME_KEY == "LFNTD") and "LFNTD" or "UNI"
     PL.tabs[tid] = PL.tabs[tid] or { selectedMacro = PL.selectedMacro or "", autoPlay = PL.autoPlay and true or false }
     PL.selectedMacro, PL.autoPlay = nil, nil
 end
 for id in pairs(TABS) do
     PL.tabs[id] = U.mergeDefaults(type(PL.tabs[id]) == "table" and PL.tabs[id] or {}, {
         selectedMacro = "", autoPlay = false, autoExec = cfg.autoExecute and true or false,
-        -- OFNTD: юниты по умолчанию ставятся ПО ПОЗИЦИЯМ (Remote), в Universal — кликами
-        clickMode = (id == "OFNTD") and "Remote" or (cfg.clickMode or "Roblox"),
-        -- авто-функции (используются во вкладке OFNTD)
-        autoSkip = false, autoVote = false, voteDiff = "Easy", voteNight = "1", voteLevel = "1",
-        autoMod = false, modSelN = {}, modSelE = {}, modKnownN = {}, modKnownE = {}, autoSpeed = false, speed = "2x", spawnLock = true,
+        -- Legacy FNTD: юниты по умолчанию ставятся ПО ПОЗИЦИЯМ (Remote), в Universal — кликами
+        clickMode = (id == "LFNTD") and "Remote" or (cfg.clickMode or "Roblox"),
+        -- авто-функции (используются во вкладке Legacy FNTD); spawnLock = удалять лишние спавны при Play (по умолчанию выкл.)
+        autoVote = false, voteGame = "1", voteNight = "1", voteDiff = "Easy", autoSpeed = false, speed = "2x", spawnLock = false,
     })
 end
-if not PL.tabs.OFNTD.v3 then -- одноразово: во вкладке OFNTD юниты теперь по позициям (Remote)
-    PL.tabs.OFNTD.v3 = true
-    PL.tabs.OFNTD.clickMode = "Remote"
-end
+PL.tabs.OFNTD = nil -- вкладки OFNTD больше нет: её настройки выбрасываем (старые макросы остаются в папке Macros/OFNTD)
 local pcfg -- настройки текущей вкладки (меняется в setMode)
 
 local function setMode(id)
@@ -769,7 +766,7 @@ local function currentAnchor()
         local cf, nm = take(resolveFrom(workspace, cfg.anchorPath), "manual")
         if cf then return cf, nm end
     end
-    -- 3) игра сама указывает точку спавна: ObjectValue Spawn / Start в ReplicatedStorage (у OFNTD Values.Spawn)
+    -- 3) игра сама указывает точку спавна: ObjectValue Spawn / Start в ReplicatedStorage (у Legacy FNTD Values.Spawn)
     do
         local want = { spawn = true, start = true, spawnpoint = true, startpoint = true }
         local holders = { ReplicatedStorage }
@@ -850,14 +847,14 @@ function U.macroAnchorPath(macro)
 end
 
 ---------------------------------------------------------------------
--- Спавны (ТОЛЬКО вкладка OFNTD): запоминаем, у какого спавна стоит персонаж,
--- а при Play остальные спавны удаляются (у вкладки Universal TD ничего не удаляется)
+-- Спавны (ТОЛЬКО вкладка Legacy FNTD): запоминаем, у какого спавна стоит персонаж; по желанию («Remove other spawns»)
+-- при Play остальные спавны удаляются (у вкладки Universal TD ничего не удаляется)
 ---------------------------------------------------------------------
 function U.spawnList()
     local troops, ghosts = towersFolder(), U.ghostFolders()
     local out = {}
     for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("BasePart") and (d:IsA("SpawnLocation") or (d.Anchored and d.Name:lower():match("^spawn%d*$"))) then
+        if d:IsA("BasePart") and d.Parent ~= workspace and (d:IsA("SpawnLocation") or (d.Anchored and d.Name:lower():match("^spawn%d*$"))) then
             local bad, cur, depth = false, d.Parent, 0
             while cur and cur ~= workspace and depth < 24 do
                 depth = depth + 1
@@ -1340,11 +1337,16 @@ AnchorPref.locked = function() return Recorder.active or Replay.playing or false
 
 function U.nowSec() return math.floor((os.clock() - Recorder.t0) * 1000 + 0.5) / 1000 end
 
--- скорость игры из кнопки Top.Speed («1x», «2x», «3x»); нет кнопки = 1
+-- скорость игры из кнопки скорости («1x», «2x», «3x»): Legacy FNTD — Placement.SpeedButton, другие игры — Top.Speed; нет кнопки = 1
 function Recorder.gameSpeed()
-    local top = PlayerGui:FindFirstChild("Top")
-    local sp = top and top:FindFirstChild("Speed")
+    local pl = PlayerGui:FindFirstChild("Placement")
+    local sp = pl and pl:FindFirstChild("SpeedButton")
     local lb = sp and sp:FindFirstChildWhichIsA("TextLabel", true)
+    if not lb then
+        local top = PlayerGui:FindFirstChild("Top")
+        sp = top and top:FindFirstChild("Speed")
+        lb = sp and sp:FindFirstChildWhichIsA("TextLabel", true)
+    end
     return lb and tonumber(tostring(lb.Text):match("[%d%.]+")) or 1
 end
 
@@ -1380,12 +1382,12 @@ function Recorder.argText(...)
     return table.concat(out, ", ")
 end
 
--- Remote-запись (OFNTD): в макрос идут только вызовы сервера и появление / удаление юнитов
+-- Remote-запись (Legacy FNTD): в макрос идут только вызовы сервера и появление / удаление юнитов
 Recorder.keepKinds = { Remote = true, UnitAdded = true, UnitRemoved = true }
 function Recorder.remoteAllowed(path)
     if not TABS[State.mode].spawnLock then return true end
     local last = tostring(path[#path]):lower()
-    return ({ summontower = true, upgrade = true, target = true, sell = true, skipwave = true, vote = true, modifiers = true })[last] == true
+    return ({ summontower = true, upgrade = true, target = true, sell = true })[last] == true
 end
 
 -- light = true: только Time (Move / Camera / Mouse / State). Иначе + Wave, WaveTime, Money
@@ -1936,14 +1938,14 @@ function Recorder.start()
     -- спавн, заданный раньше кнопкой POSITION (вне записи), сохраняется
     local prev = U.loadMacro(name)
     local lockTab = TABS[State.mode].spawnLock
-    -- вкладка OFNTD: телепорта на старт нет вообще, вместо него запоминается спавн (SpawnLock)
+    -- вкладка Legacy FNTD: телепорта на старт нет вообще, вместо него запоминается спавн (SpawnLock)
     Recorder.manualStart = (not lockTab and prev and prev.StartPositionManual and type(prev.StartPosition) == "table") and prev.StartPosition or nil
     Recorder.manualSpawn = (lockTab and prev and type(prev.SpawnLock) == "table") and prev.SpawnLock or nil
     Recorder.spawnLock = nil
     Recorder.remoteOnly = (lockTab and pcfg.clickMode == "Remote") and true or false
     Recorder.speed = Recorder.gameSpeed()
     Recorder.touchInfo = setmetatable({}, { __mode = "k" })
-    if cfg.recordRemote or lockTab then pcall(installHook) end -- OFNTD: Remote нужен всегда (юниты по позициям)
+    if cfg.recordRemote or lockTab then pcall(installHook) end -- Legacy FNTD: Remote нужен всегда (юниты по позициям)
     Recorder.remoteCount = 0
     if lockTab and pcfg.clickMode == "Remote" and not genv.BHL_HookInstalled then
         notify("Запись", "Нет hookmetamethod — Remote не записать. Пишу клики (Click Mode Roblox)", 7)
@@ -1986,7 +1988,7 @@ function Recorder.start()
         overlayNote("⚠ якорь ненадёжный (" .. U.anchorQualityText(anchorQuality) .. ") — позиции могут съехать", 6)
     end
     print(("[BHL] Якорь карты: %s (%s)"):format(tostring(ancName), U.anchorQualityText(anchorQuality)))
-    if lockTab and pcfg.spawnLock ~= false then
+    if lockTab and pcfg.spawnLock == true then
         -- спавн, у которого стоит персонаж прямо сейчас (если он рядом)
         local sl = SpawnLock.remember()
         if sl and sl.Dist <= 80 then Recorder.spawnLock = sl end
@@ -2092,7 +2094,7 @@ function Recorder.finish(byUi)
     end
     data.Mode = Recorder.remoteOnly and "Remote" or nil
     if TABS[State.mode].spawnLock then
-        data.StartPosition, data.StartPositionManual = nil, nil -- OFNTD: автотелепорта нет
+        data.StartPosition, data.StartPositionManual = nil, nil -- Legacy FNTD: автотелепорта нет
         data.SpawnLock = Recorder.spawnLock or Recorder.manualSpawn
     end
     data.Snapshot = Recorder.snapshot
@@ -2107,9 +2109,9 @@ function Recorder.finish(byUi)
         if saveNote then notify("Запись", "Примечание: " .. tostring(saveNote), 5) end
         if TABS[State.mode].spawnLock then
             if data.SpawnLock then
-                notify("Запись", ("Спавн запомнен: «%s» ✔ (при Play остальные спавны удаляются, телепорта нет)"):format(tostring(data.SpawnLock.Name)), 5)
+                notify("Запись", ("Спавн запомнен: «%s» ✔ (телепорта нет)"):format(tostring(data.SpawnLock.Name)), 5)
             else
-                notify("Запись", "Спавн не запомнен (рядом нет спавнов) — лишние спавны при Play удаляться не будут", 6)
+                notify("Запись", "Спавн не запомнен (рядом нет спавнов)", 6)
             end
         elseif data.StartPosition then
             notify("Запись", "Спавн в макросе: ✔ (при Play персонаж телепортируется туда)", 5)
@@ -2154,14 +2156,14 @@ function Recorder.addPosition()
     if not hrp then notify("Position", "Персонаж не найден", 3) return end
 
     if Recorder.active and TABS[State.mode].spawnLock then
-        -- OFNTD: запоминаем спавн (имя / номер), в котором стоит персонаж. Телепорта и точки старта нет
+        -- Legacy FNTD: запоминаем спавн (имя / номер), в котором стоит персонаж. Телепорта и точки старта нет
         local sl, err = SpawnLock.remember()
         if not sl then notify("Position", tostring(err), 4) return end
         Recorder.spawnLock = sl
         pcall(function() if posBtn then posBtn:Destroy() end end)
         posBtn = nil
         overlayNote("✔ СПАВН «" .. sl.Name .. "» ЗАПОМНЕН", 2.5)
-        notify("Position", ("Спавн «%s» (№%d из %d) запомнен. При Play остальные удаляются"):format(sl.Name, sl.Index, sl.Count), 4)
+        notify("Position", ("Спавн «%s» (№%d из %d) запомнен"):format(sl.Name, sl.Index, sl.Count), 4)
         return
     end
 
@@ -2197,7 +2199,7 @@ function Recorder.addPosition()
         macro.Tab = State.mode
         local oks, errs = U.saveMacro(name, macro)
         if oks then
-            notify("Position", ("Спавн «%s» (№%d из %d) запомнен в «%s». При Play остальные спавны удаляются"):format(sl.Name, sl.Index, sl.Count, name), 5)
+            notify("Position", ("Спавн «%s» (№%d из %d) запомнен в «%s»"):format(sl.Name, sl.Index, sl.Count, name), 5)
         else
             notify("Position", "Не удалось сохранить: " .. tostring(errs), 6)
         end
@@ -3000,9 +3002,9 @@ function Replay.start(name)
         print(("[BHL] Якорь повтора: %s (%s)"):format(tostring(aname), U.anchorQualityText(anchorQuality)))
     end
 
-    -- вкладка OFNTD: оставляем запомненный спавн, остальные спавны удаляем (сразу при Play).
+    -- вкладка Legacy FNTD: оставляем запомненный спавн, остальные спавны удаляем (сразу при Play).
     -- Делается ПОСЛЕ выбора якоря карты, чтобы случайно не удалить точку отсчёта.
-    if TABS[State.mode].spawnLock and pcfg.spawnLock ~= false and macro.SpawnLock then
+    if TABS[State.mode].spawnLock and pcfg.spawnLock == true and macro.SpawnLock then
         currentAnchor()
         local removed, errSp, kept = SpawnLock.apply(macro.SpawnLock)
         if errSp then
@@ -3031,7 +3033,7 @@ function Replay.start(name)
     -- ПОКА СПАВН НЕ СОХРАНЁН В МАКРОСЕ — ПЕРСОНАЖ НИКУДА НЕ ТЕЛЕПОРТИРУЕТСЯ И ПО ПУТИ НЕ ХОДИТ.
     -- Если спавн сохранён: встаёт туда, потом идёт по записи.
     Replay.moveEnabled = (not Replay.noMove) and (macro.StartPosition ~= nil)
-    if TABS[State.mode].spawnLock then Replay.moveEnabled = false end -- OFNTD: никакого автотелепорта / хождения
+    if TABS[State.mode].spawnLock then Replay.moveEnabled = false end -- Legacy FNTD: никакого автотелепорта / хождения
     if not macro.StartPosition then
         print("[BHL] В макросе нет сохранённого спавна — персонаж не телепортируется")
     end
@@ -3316,9 +3318,9 @@ if cfg.autoExecute then task.defer(queueSelf, false) end
 ---------------------------------------------------------------------
 local lastAutoStart = -100
 ---------------------------------------------------------------------
--- АВТО-ФУНКЦИИ вкладки OFNTD: Auto Skip / Auto Vote / Auto Modifiers / Auto Speed.
--- Работают сами по себе (макрос не нужен) и смотрят на интерфейс игры: Top.SkipWave, Top.Modifiers,
--- GameSelection, Top.Speed. Включаются переключателями во вкладке OFNTD.
+-- АВТО-ФУНКЦИИ вкладки Legacy FNTD: Auto Vote / Auto Speed.
+-- Работают сами по себе (макрос не нужен) и смотрят на интерфейс игры: GameSelection, Placement.SpeedButton.
+-- (Skip Wave и модификаторов в Legacy FNTD нет — их тут нет и в скрипте.) Во время записи молчат.
 ---------------------------------------------------------------------
 do
     local last = {}
@@ -3344,154 +3346,63 @@ do
         return false
     end
 
-    -- «+30% TOKENS» -> 30, «x2.5 TOKENS» -> 250, «-20% COOKIES» -> -20
-    local function parseBonus(txt)
-        txt = tostring(txt or "")
-        local m = txt:match("[xX]%s*([%d%.]+)")
-        if m and tonumber(m) then return tonumber(m) * 100 end
-        local p = txt:match("([%+%-]?[%d%.]+)%s*%%")
-        return p and tonumber(p) or nil
-    end
-
-    local function cardTitle(card)
-        local ti = card:FindFirstChild("Title", true)
-        if ti and ti:IsA("TextLabel") and ti.Text ~= "" then return (ti.Text:gsub("^%s+", ""):gsub("%s+$", "")) end
-        return nil
-    end
-
-    local function cardsOf(container)
-        local out = {}
-        for _, card in ipairs(container:GetChildren()) do
-            if card:IsA("GuiObject") then
-                local title = cardTitle(card)
-                if title then out[#out + 1] = { card = card, title = title } end
-            end
+    -- надпись на кнопке (в нижнем регистре): свой текст или первый TextLabel внутри
+    local function labelOf(d)
+        local txt = d:IsA("TextButton") and d.Text or ""
+        if txt == "" then
+            local tl = d:FindFirstChildWhichIsA("TextLabel", true)
+            txt = tl and tl.Text or ""
         end
-        return out
+        return (tostring(txt):lower():gsub("^%s+", ""):gsub("%s+$", ""))
     end
 
-    -- обычные модификаторы = Top.Modifiers; ивентовые = любое другое окно со словом «modifier» (kind "E")
-    local function findContainers(onlyShown, generic)
-        local res = {}
-        local top = PlayerGui:FindFirstChild("Top")
-        local m = top and top:FindFirstChild("Modifiers")
-        if m and m:IsA("GuiObject") and (not onlyShown or isShown(m)) then res[#res + 1] = { c = m, kind = "N" } end
-        local n = 0
-        for _, d in ipairs(generic and PlayerGui:GetDescendants() or {}) do
-            n = n + 1
-            if n > 8000 then break end
-            if d:IsA("GuiObject") and not d:IsA("GuiButton") and d ~= m then
-                local ln = d.Name:lower()
-                if ln:find("modifier", 1, true) and not ln:find("banner", 1, true)
-                    and not (m and d:IsDescendantOf(m)) and (not onlyShown or isShown(d)) and #cardsOf(d) > 0 then
-                    res[#res + 1] = { c = d, kind = "E" }
-                end
-            end
+    -- у кнопки есть родитель (до окна выбора) со словом в имени, например NightSelector
+    local function under(d, root, word)
+        local p = d.Parent
+        while p and p ~= root do
+            if p.Name:lower():find(word, 1, true) then return true end
+            p = p.Parent
         end
-        return res
+        return false
     end
 
-    -- запомнить названия модификаторов (для списков выбора)
-    local function learn(kind, container)
-        local t = PL.tabs.OFNTD
-        local known = kind == "N" and t.modKnownN or t.modKnownE
-        local added = 0
-        for _, cd in ipairs(cardsOf(container)) do
-            if not table.find(known, cd.title) then known[#known + 1] = cd.title added = added + 1 end
-        end
-        if added > 0 then
-            saveAll()
-            if State.refreshMods then pcall(State.refreshMods) end
-        end
-        return added
-    end
-
-    function State.scanMods()
-        local total = 0
-        for _, r in ipairs(findContainers(false, true)) do total = total + learn(r.kind, r.c) end
-        return total
-    end
-
-    local function pickModifier(container, selected)
-        local cards = cardsOf(container)
-        local best, bestRank, fb, fbScore = nil, 1e9, nil, nil
-        for _, cd in ipairs(cards) do
-            local btn = cd.card:FindFirstChild("Click")
-            if not (btn and btn:IsA("GuiButton")) then btn = cd.card:FindFirstChildWhichIsA("GuiButton", true) end
-            local lk = cd.card:FindFirstChild("Locked")
-            if btn and not (lk and lk:IsA("GuiObject") and lk.Visible) then
-                local score = 0
-                local bonus = cd.card:FindFirstChild("Bonus")
-                if bonus and bonus:IsA("TextLabel") then score = parseBonus(bonus.Text) or 0 end
-                local rank = table.find(selected, cd.title)
-                if rank and rank < bestRank then best, bestRank = { btn = btn, title = cd.title }, rank end
-                if not fbScore or score > fbScore then fb, fbScore = { btn = btn, title = cd.title }, score end
-            end
-        end
-        return best or fb
-    end
-
-    local seenVote, voteAt, voteTries, gsSeen = {}, 0, 0, 0
-    local modAt = -99
+    local seenVote, voteAt, voteTries, gsSeen, voteLogged = {}, 0, 0, 0, false
     local speedTries, speedAt, speedWarned = 0, 0, false
 
     local jobs = {}
 
-    -- AUTO SKIP: «Skip Wave?» -> Yes (один раз за появление окна)
-    jobs.skip = function(t)
-        if not t.autoSkip then return end
-        local top = PlayerGui:FindFirstChild("Top")
-        local sk = top and top:FindFirstChild("SkipWave")
-        if sk and sk:IsA("GuiObject") and isShown(sk) and ready("skip", 3) then
-            local yes = sk:FindFirstChild("Yes")
-            if yes and yes:IsA("GuiButton") then pressUI(yes) end
-        end
-    end
-
-    -- MODIFIERS: список названий копится сам (обычные и ивентовые отдельно); Auto выбирает из отмеченных
-    jobs.mods = function(t)
-        if not ready("modscan", 1.5) then return end
-        for _, r in ipairs(findContainers(true, t.autoMod and ready("evscan", 4))) do
-            learn(r.kind, r.c)
-            if t.autoMod and os.clock() - modAt > 25 then
-                local pick = pickModifier(r.c, r.kind == "N" and t.modSelN or t.modSelE)
-                if pick and pressUI(pick.btn) then
-                    modAt = os.clock()
-                    notify("Modifier", pick.title, 3)
-                end
-            end
-        end
-    end
-
-    -- AUTO VOTE: окно выбора игры: ночь -> уровень -> сложность -> VOTE (каждая кнопка один раз за появление окна)
+    -- AUTO VOTE: окно выбора игры: игра -> ночь -> сложность -> VOTE (каждая кнопка один раз за появление окна)
     jobs.vote = function(t)
         if not t.autoVote then return end
         local gs = PlayerGui:FindFirstChild("GameSelection")
-        local on = gs and ((gs:IsA("ScreenGui") and gs.Enabled) or (gs:IsA("GuiObject") and gs.Visible))
-        if not on then
-            if os.clock() - gsSeen > 4 then seenVote, voteTries = {}, 0 end
-            return
-        end
-        local nn, ll = tostring(t.voteNight), tostring(t.voteLevel)
-        local vote, diff, night, level
+        if not gs then return end
+        local gm, nn = tostring(t.voteGame or "1"), tostring(t.voteNight or "1")
+        local df = tostring(t.voteDiff or "Easy"):lower()
+        local vote, diff, night, game
+        local shown = {}
         for _, d in ipairs(gs:GetDescendants()) do
             if d:IsA("GuiButton") and isShown(d) then
-                local nm = d.Name
-                local tl = d:FindFirstChildWhichIsA("TextLabel", true)
-                local lb = (d:IsA("TextButton") and d.Text or (tl and tl.Text) or ""):lower()
-                local par = d.Parent and d.Parent.Name:lower() or ""
-                if nm:lower() == "vote" or lb:match("^vote") then vote = d
-                elseif nm == t.voteDiff then diff = d
-                elseif nm:match("^Game0*" .. nn .. "$") or nm:match("^Night0*" .. nn .. "$") or lb:match("^night%s*0*" .. nn .. "$")
-                    or (nm:match("^0*" .. nn .. "$") and (par:find("night", 1, true) or par:find("game", 1, true))) then night = d
-                elseif nm:match("^Level0*" .. ll .. "$") or nm:match("^Lvl0*" .. ll .. "$") or lb:match("^level%s*0*" .. ll .. "$")
-                    or (nm:match("^0*" .. ll .. "$") and par:find("level", 1, true)) then level = d end
+                local nm, ln, lb = d.Name, d.Name:lower(), labelOf(d)
+                shown[#shown + 1] = nm
+                if ln == "vote" or lb:match("^vote") then vote = d
+                elseif ln == df or lb:match("^" .. df) then diff = d
+                elseif nm:match("^Game0*" .. gm .. "$") or lb:match("^game%s*0*" .. gm .. "$") then game = d
+                elseif nm:match("^Night0*" .. nn .. "$") or lb:match("^night%s*0*" .. nn .. "$")
+                    or (nm:match("^0*" .. nn .. "$") and under(d, gs, "night")) then night = d end
             end
         end
-        if not (vote or diff or night or level) or not ready("votestep", 0.9) then return end
+        if #shown == 0 then
+            if os.clock() - gsSeen > 4 then seenVote, voteTries, voteLogged = {}, 0, false end
+            return
+        end
         gsSeen = os.clock()
-        if night and not seenVote[night] then seenVote[night] = true pressUI(night)
-        elseif level and not seenVote[level] then seenVote[level] = true pressUI(level)
+        if not voteLogged then -- один раз за окно: какие кнопки видны (если что-то не нажалось — это в Copy Log)
+            voteLogged = true
+            Recorder.log("Vote: кнопки окна: " .. table.concat(shown, ", "):sub(1, 400))
+        end
+        if not (vote or diff or night or game) or not ready("votestep", 0.9) then return end
+        if game and not seenVote[game] then seenVote[game] = true pressUI(game)
+        elseif night and not seenVote[night] then seenVote[night] = true pressUI(night)
         elseif diff and not seenVote[diff] then seenVote[diff] = true pressUI(diff)
         elseif vote and voteTries < 3 and os.clock() - voteAt > 5 then
             voteAt, voteTries = os.clock(), voteTries + 1
@@ -3499,18 +3410,19 @@ do
         end
     end
 
-    -- AUTO SPEED: кнопка листает 1x -> 1.5x -> 2x -> 3x; жмём редко, пока не станет нужная
+    -- AUTO SPEED: кнопка листает 1x -> 1.5x -> 2x -> 3x (1.5x открывается после 1-й волны); жмём редко, пока не станет нужная
     jobs.speed = function(t)
         if not t.autoSpeed or not U.inMatch() then return end
-        local top = PlayerGui:FindFirstChild("Top")
-        local sp = top and top:FindFirstChild("Speed")
-        local btn = sp and sp:FindFirstChildWhichIsA("GuiButton", true)
+        local pl = PlayerGui:FindFirstChild("Placement")
+        local btn = pl and pl:FindFirstChild("SpeedButton")
         local lbl = btn and btn:FindFirstChildWhichIsA("TextLabel", true)
         if not (btn and lbl and isShown(btn)) then return end
         local cur = tonumber(tostring(lbl.Text):match("[%d%.]+"))
         local want = tonumber(tostring(t.speed):match("[%d%.]+"))
         if not cur or not want then return end
         if cur == want then speedTries, speedWarned = 0, false return end
+        local hint = pl:FindFirstChild("SpeedHint") -- «1.5x speed unlocks after wave 1»: пока видна — ждём
+        if hint and hint:IsA("GuiObject") and hint.Visible then return end
         if not ready("speed", 1.6) then return end
         if os.clock() - speedAt > 60 then speedTries = 0 end
         speedAt = os.clock()
@@ -3519,7 +3431,7 @@ do
             pressUI(btn)
         elseif not speedWarned then
             speedWarned = true
-            notify("Auto Speed", tostring(t.speed) .. " недоступна (нужен геймпасс?)", 5)
+            notify("Auto Speed", tostring(t.speed) .. " недоступна (волна / геймпасс?)", 5)
         end
     end
 
@@ -3527,7 +3439,7 @@ do
     task.spawn(function()
         while State.Alive do
             task.wait(0.6)
-            local t = PL.tabs.OFNTD
+            local t = PL.tabs.LFNTD
             -- при записи авто-функции молчат (их вызовы не должны попасть в макрос)
             if t and not (Recorder.active or Recorder.armed or Recorder.saving) then
                 for name, job in pairs(jobs) do
@@ -3542,9 +3454,9 @@ do
     end)
 end
 
--- какая вкладка запускает макрос сама: в OFNTD — сначала вкладка OFNTD, потом Universal; в других играх только Universal
+-- какая вкладка запускает макрос сама: в Legacy FNTD — сначала вкладка Legacy FNTD, потом Universal; в других играх только Universal
 function U.pickAutoTab()
-    local order = (GAME_KEY == "OFNTD") and { "OFNTD", "UNI" } or { "UNI" }
+    local order = (GAME_KEY == "LFNTD") and { "LFNTD", "UNI" } or { "UNI" }
     for _, id in ipairs(order) do
         local t = PL.tabs[id]
         if t and t.autoPlay and t.selectedMacro and t.selectedMacro ~= "" and t.selectedMacro ~= NO_MACRO then return id end
@@ -3720,7 +3632,7 @@ task.spawn(function()
         local pc = PL.tabs[id]
         local T = { newName = "" }
         TabUI[id] = T
-        T.tab = Window:CreateTab(def.title, id == "OFNTD" and "gamepad-2" or "layers")
+        T.tab = Window:CreateTab(def.title, id == "LFNTD" and "gamepad-2" or "layers")
 
         T.tab:CreateInput({
             Name = "Macro name", PlaceholderText = "Name",
@@ -3802,7 +3714,7 @@ task.spawn(function()
         })
         if def.spawnLock then
             T.tab:CreateToggle({
-                Name = "Remove other spawns", CurrentValue = pc.spawnLock ~= false,
+                Name = "Remove other spawns", CurrentValue = pc.spawnLock == true,
                 Callback = function(v) pc.spawnLock = v saveAll() end,
             })
         end
@@ -3810,7 +3722,7 @@ task.spawn(function()
             Name = "Auto Execute", CurrentValue = pc.autoExec and true or false,
             Callback = function(v)
                 pc.autoExec = v
-                cfg.autoExecute = (PL.tabs.UNI.autoExec or PL.tabs.OFNTD.autoExec) and true or false
+                cfg.autoExecute = (PL.tabs.UNI.autoExec or PL.tabs.LFNTD.autoExec) and true or false
                 saveAll()
                 if v then task.delay(0.6, function() queueSelf(true) end) end
             end,
@@ -3834,58 +3746,22 @@ task.spawn(function()
 
         local okA, errA = pcall(function()
         if def.spawnLock then
-            local nights, levels = { "1", "2", "3", "4", "5", "6", "7" }, { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" }
-            T.tab:CreateToggle({
-                Name = "Auto Skip", CurrentValue = pc.autoSkip and true or false,
-                Callback = function(v) pc.autoSkip = v saveAll() end,
-            })
             T.tab:CreateToggle({
                 Name = "Auto Vote", CurrentValue = pc.autoVote and true or false,
                 Callback = function(v) pc.autoVote = v saveAll() end,
             })
             T.tab:CreateDropdown({
-                Name = "Night", Options = nights, CurrentOption = { tostring(pc.voteNight or "1") }, MultipleOptions = false,
+                Name = "Game", Options = { "1", "2", "3", "4" }, CurrentOption = { tostring(pc.voteGame or "1") }, MultipleOptions = false,
+                Callback = function(o) pc.voteGame = optName(o) or "1" saveAll() end,
+            })
+            T.tab:CreateDropdown({
+                Name = "Night", Options = { "1", "2", "3", "4", "5", "6", "7" }, CurrentOption = { tostring(pc.voteNight or "1") }, MultipleOptions = false,
                 Callback = function(o) pc.voteNight = optName(o) or "1" saveAll() end,
             })
             T.tab:CreateDropdown({
-                Name = "Level", Options = levels, CurrentOption = { tostring(pc.voteLevel or "1") }, MultipleOptions = false,
-                Callback = function(o) pc.voteLevel = optName(o) or "1" saveAll() end,
-            })
-            T.tab:CreateDropdown({
-                Name = "Difficulty", Options = { "Easy", "Nightmare" },
+                Name = "Difficulty", Options = { "Easy", "Normal", "Hard", "Nightmare" },
                 CurrentOption = { pc.voteDiff or "Easy" }, MultipleOptions = false,
                 Callback = function(o) pc.voteDiff = optName(o) or "Easy" saveAll() end,
-            })
-            T.tab:CreateToggle({
-                Name = "Auto Modifiers", CurrentValue = pc.autoMod and true or false,
-                Callback = function(v) pc.autoMod = v saveAll() end,
-            })
-            local function opts(list) return #list > 0 and list or { "Scan first" } end
-            local function clean(o)
-                local r = {}
-                for _, v in ipairs(type(o) == "table" and o or { o }) do
-                    if v ~= "Scan first" then r[#r + 1] = v end
-                end
-                return r
-            end
-            T.modN = T.tab:CreateDropdown({
-                Name = "Normal mods", Options = opts(pc.modKnownN), CurrentOption = pc.modSelN, MultipleOptions = true,
-                Callback = function(o) pc.modSelN = clean(o) saveAll() end,
-            })
-            T.modE = T.tab:CreateDropdown({
-                Name = "Event mods", Options = opts(pc.modKnownE), CurrentOption = pc.modSelE, MultipleOptions = true,
-                Callback = function(o) pc.modSelE = clean(o) saveAll() end,
-            })
-            State.refreshMods = function()
-                pcall(function() T.modN:Refresh(opts(pc.modKnownN)) T.modN:Set(pc.modSelN) end)
-                pcall(function() T.modE:Refresh(opts(pc.modKnownE)) T.modE:Set(pc.modSelE) end)
-            end
-            T.tab:CreateButton({
-                Name = "Scan Modifiers",
-                Callback = function()
-                    local n = State.scanMods()
-                    notify("Modifiers", n > 0 and ("New: " .. n) or "Nothing new", 3)
-                end,
             })
             T.tab:CreateToggle({
                 Name = "Auto Speed", CurrentValue = pc.autoSpeed and true or false,
@@ -3906,7 +3782,7 @@ task.spawn(function()
     end
 
     -- сначала вкладка, подходящая к текущей игре
-    local orderIds = (State.mode == "OFNTD") and { "OFNTD", "UNI" } or { "UNI", "OFNTD" }
+    local orderIds = (State.mode == "LFNTD") and { "LFNTD", "UNI" } or { "UNI", "LFNTD" }
     for _, id in ipairs(orderIds) do
         local okT, errT = pcall(buildMacroTab, TABS[id])
         if not okT then
