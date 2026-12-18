@@ -6,10 +6,10 @@
 
     Legacy FNTD (Наследие пяти ночей, режим Remote по умолчанию):
       1) Якорь карты (Map.Spawn) находится сам, кнопок для него нет.
-      2) Record — пишутся только вызовы сервера (поставить / улучшить / продать / цель),
+      2) Record — пишутся вызовы сервера (поставить / улучшить / продать / цель) и ХОДЬБА с прыжками персонажа;
          позиции считаются от якоря, поэтому карта может появляться где угодно.
-      3) Play — персонаж никуда не телепортируется; действия идут по порядку: волна → секунда волны →
-         деньги → вызов; покупка проверяется, апгрейды привязаны к своему юниту.
+      3) Play — персонаж идёт пешком (MoveTo), без телепортов; действия идут по порядку: волна → секунда волны →
+         деньги → вызов; покупка проверяется, апгрейды привязаны к своему юниту. Humanize = небольшие случайные паузы.
       Click Mode «Roblox / Signal / Human» = повтор кликами по камере (как раньше).
       Auto Vote (игра, ночь, сложность) и Auto Speed работают сами по себе (во время записи молчат).
 
@@ -478,7 +478,7 @@ for id in pairs(TABS) do
         -- Legacy FNTD: юниты по умолчанию ставятся ПО ПОЗИЦИЯМ (Remote), в Universal — кликами
         clickMode = (id == "LFNTD") and "Remote" or (cfg.clickMode or "Roblox"),
         -- авто-функции (используются во вкладке Legacy FNTD); spawnLock = удалять лишние спавны при Play (по умолчанию выкл.)
-        autoVote = false, voteGame = "1", voteNight = "1", voteDiff = "Easy", autoSpeed = false, speed = "2x", spawnLock = false,
+        humanize = true, autoVote = false, voteGame = "1", voteNight = "1", voteDiff = "Easy", autoSpeed = false, speed = "2x", spawnLock = false,
     })
 end
 PL.tabs.OFNTD = nil -- вкладки OFNTD больше нет: её настройки выбрасываем (старые макросы остаются в папке Macros/OFNTD)
@@ -1382,8 +1382,8 @@ function Recorder.argText(...)
     return table.concat(out, ", ")
 end
 
--- Remote-запись (Legacy FNTD): в макрос идут только вызовы сервера и появление / удаление юнитов
-Recorder.keepKinds = { Remote = true, UnitAdded = true, UnitRemoved = true }
+-- Remote-запись (Legacy FNTD): в макрос идут вызовы сервера, появление / удаление юнитов и ХОДЬБА персонажа (Move / Jump)
+Recorder.keepKinds = { Remote = true, UnitAdded = true, UnitRemoved = true, Move = true, Jump = true }
 function Recorder.remoteAllowed(path)
     if not TABS[State.mode].spawnLock then return true end
     local last = tostring(path[#path]):lower()
@@ -1943,6 +1943,7 @@ function Recorder.start()
     Recorder.manualSpawn = (lockTab and prev and type(prev.SpawnLock) == "table") and prev.SpawnLock or nil
     Recorder.spawnLock = nil
     Recorder.remoteOnly = (lockTab and pcfg.clickMode == "Remote") and true or false
+    Recorder.pendMove, Recorder.moveT, Recorder.jumping = nil, 0, false
     Recorder.speed = Recorder.gameSpeed()
     Recorder.touchInfo = setmetatable({}, { __mode = "k" })
     if cfg.recordRemote or lockTab then pcall(installHook) end -- Legacy FNTD: Remote нужен всегда (юниты по позициям)
@@ -2134,9 +2135,27 @@ track(RunService.Heartbeat:Connect(function()
     if hrp then
         local c = U.comps12(U.relCF(hrp.CFrame))
         if not U.sameComps(c, Recorder.lastMove) then
-            Recorder.lastMove = c
-            addAction({ Kind = "Move", CFrame = c }, true)
+            if Recorder.remoteOnly then
+                Recorder.pendMove = c -- в Remote-режиме путь пишется раз в 0.25 с (иначе файл огромный)
+            else
+                Recorder.lastMove = c
+                addAction({ Kind = "Move", CFrame = c }, true)
+            end
         end
+    end
+    if Recorder.remoteOnly then
+        if Recorder.pendMove and os.clock() - Recorder.moveT >= 0.25 then
+            Recorder.moveT = os.clock()
+            Recorder.lastMove, Recorder.pendMove = Recorder.pendMove, nil
+            -- волна и секунда волны нужны, чтобы при Play шаг пути шёл вместе с остальными действиями
+            addAction({ Kind = "Move", CFrame = Recorder.lastMove, Wave = curWave(), WaveTime = r3(os.clock() - Recorder.waveStart) }, true)
+        end
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local jumping = hum ~= nil and hum:GetState() == Enum.HumanoidStateType.Jumping
+        if jumping and not Recorder.jumping then
+            addAction({ Kind = "Jump", Wave = curWave(), WaveTime = r3(os.clock() - Recorder.waveStart) }, true)
+        end
+        Recorder.jumping = jumping
     end
     local cam = workspace.CurrentCamera
     if cam then
@@ -2647,6 +2666,28 @@ function U.keyOf(a)
     return ok and kc or nil
 end
 
+-- Ходьба при повторе: персонаж ИДЁТ к записанной точке (Humanoid:MoveTo), без телепортов; прыжок — как нажатие пробела
+function U.walkTo(a)
+    local cf = U.worldCF(a.CFrame)
+    if not cf or cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not (hum and hrp) or hum.Health <= 0 then return end
+    local far = (hrp.Position - cf.Position).Magnitude
+    if far > 60 and os.clock() - (Replay.walkWarn or 0) > 10 then
+        Replay.walkWarn = os.clock()
+        Recorder.log(("Ходьба: до точки %.0f studs — иду пешком (без телепорта)"):format(far))
+    end
+    hum:MoveTo(cf.Position)
+end
+
+function U.jump()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health > 0 then hum.Jump = true end
+end
+
 function U.fireRemote(a)
     if type(a.Remote) ~= "table" or U.isExcludedRemotePath(a.Remote) then return false end
     local remote = U.resolvePath(a.Remote)
@@ -2854,6 +2895,8 @@ function Replay.runRemote(macro, name, myToken)
                 end
             end
             acts[#acts + 1] = a
+        elseif (a.Kind == "Move" or a.Kind == "Jump") and macro.Mode == "Remote" then
+            acts[#acts + 1] = a -- путь персонажа идёт в общей очереди вместе с вызовами
         end
     end
     if #acts == 0 then notify("Macros", "В макросе нет Remote-действий", 4) Replay.stop(true) return end
@@ -2906,8 +2949,19 @@ function Replay.runRemote(macro, name, myToken)
         waitMoney(a)
         if not alive() then return end
         setStatus(("▶ %d/%d | волна %d"):format(idx, #acts, curWave()))
+        -- Humanize: у вызовов небольшая «реакция человека» 0.1–0.6 с, чтобы действия не шли с машинной точностью
+        if a.Kind == "Remote" and pcfg.humanize ~= false then
+            task.wait(0.1 + math.random() * 0.5)
+            if not alive() then return end
+        end
 
-        if a._place then
+        if a.Kind == "Move" then
+            -- следующая точка пути уже «наступила» (ждали деньги / волну) — эту пропускаем и идём сразу к свежей
+            local nx = acts[idx + 1]
+            if not (nx and nx.Kind == "Move" and due(nx)) then U.walkTo(a) end
+        elseif a.Kind == "Jump" then
+            U.jump()
+        elseif a._place then
             for _ = 1, 3 do
                 local troops = towersFolder()
                 local before = {}
@@ -3746,6 +3800,10 @@ task.spawn(function()
 
         local okA, errA = pcall(function()
         if def.spawnLock then
+            T.tab:CreateToggle({
+                Name = "Humanize", CurrentValue = pc.humanize ~= false,
+                Callback = function(v) pc.humanize = v saveAll() end,
+            })
             T.tab:CreateToggle({
                 Name = "Auto Vote", CurrentValue = pc.autoVote and true or false,
                 Callback = function(v) pc.autoVote = v saveAll() end,
