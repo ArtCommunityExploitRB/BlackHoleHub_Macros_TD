@@ -4,10 +4,14 @@
 
     ПК: F8 = запись, F5 = запуск / стоп, F6 = Position (Universal).
 
+    Universal TD (любая TD-игра): якоря и спавна нет, координаты обычные (мировые). Единственная точка отсчёта —
+      кнопка Position (F6): нажал — при Play персонаж встанет в эту точку и пойдёт по записи; не нажал — макрос
+      просто выполняет действия (клики, кнопки), без телепорта и ходьбы.
+
     Legacy FNTD (Наследие пяти ночей, режим Remote по умолчанию):
-      1) Якорь карты (Map.Spawn) находится сам, кнопок для него нет.
+      1) Спавн, позиция спавна и якорь карты НЕ запоминаются: координаты абсолютные, кнопок Position / Anchor нет.
       2) Record — пишутся вызовы сервера (поставить / улучшить / продать / цель) и ХОДЬБА с прыжками персонажа;
-         позиции считаются от якоря, поэтому карта может появляться где угодно.
+         позиции пишутся как есть (без якоря).
       3) Play — персонаж идёт пешком (MoveTo), без телепортов; действия идут по порядку: волна → секунда волны →
          деньги → вызов; покупка проверяется, апгрейды привязаны к своему юниту. Humanize = небольшие случайные паузы.
       Click Mode «Roblox / Signal / Human» = повтор кликами по камере (как раньше).
@@ -72,7 +76,6 @@ local PROFILES = {
         state = { "MatchData" },
         money = { { "Match", "MoneyFrame", "GameMoney" } },
         mapId = { { "MatchData", "MapId" } },
-        anchors = { { "Route", "Start" }, { "Route", "End" }, { "Ground", "Map Base" }, { "SpawnLocation" } },
         ghosts = { "PlacingModels" },
     },
     {
@@ -84,7 +87,6 @@ local PROFILES = {
         wave = { { "Values", "Wave" } },
         state = { "Values" },
         money = { { "Top", "Money" } },
-        anchors = { { "Map", "Spawn" }, { "Map", "PathPart" } },
         ghosts = { "Visuals", "TowerHelpers" },
     },
 }
@@ -100,12 +102,6 @@ local GENERIC = {
                 { "Main", "Money" }, { "GUI", "Money" } },
     mapId   = { { "MatchData", "MapId" }, { "Values", "MapId" }, { "Values", "Map" }, { "Values", "MapName" },
                 { "GameData", "Map" }, { "State", "Map" }, { "GameState", "Map" } },
-    -- имена ВНУТРИ карты. Корневые Spawn / SpawnLocation сюда НЕ входят: в лобби / на базе они стоят на месте
-    -- и не двигаются вместе с картой, из-за этого координаты «уезжали» (они в anchorsLast — самый последний вариант)
-    anchors = { { "Route", "Start" }, { "Map", "Spawn" }, { "Map", "PathPart" }, { "Map", "Start" }, { "Map", "Waypoints", "1" },
-                { "Map", "Path", "1" }, { "Map", "Route", "Start" }, { "Path", "Start" }, { "Paths", "Start" },
-                { "Waypoints", "Start" }, { "Waypoints", "1" }, { "Ground", "Map Base" } },
-    anchorsLast = { { "Spawn" }, { "SpawnLocation" } },
     ghosts  = { "PlacingModels", "Placement", "Ghosts", "Preview", "TowerHelpers", "Enemies", "Attackers", "Mobs" },
 }
 
@@ -261,7 +257,6 @@ function U.stateFolder()
     return nil
 end
 
-local mapSigFn -- «отпечаток» карты, если в игре нет значения с её названием (задаётся ниже, после поиска якоря)
 function U.mapName()
     for _, path in ipairs(merged("mapId")) do
         local v = resolveFrom(ReplicatedStorage, path)
@@ -270,7 +265,6 @@ function U.mapName()
             if ok and x ~= nil and tostring(x) ~= "" then return tostring(x) end
         end
     end
-    if mapSigFn then return mapSigFn() end
     return nil
 end
 
@@ -377,7 +371,7 @@ local MACROS_DIR -- папка макросов ТЕКУЩЕЙ вкладки (�
 --   Universal TD — любые TD-игры (Macros/Universal/<игра>), Legacy FNTD — только Legacy FNTD (Macros/LegacyFNTD)
 local TABS = {
     UNI   = { id = "UNI",   title = "Universal TD" },
-    LFNTD = { id = "LFNTD", title = "Legacy FNTD", spawnLock = true },
+    LFNTD = { id = "LFNTD", title = "Legacy FNTD", fixed = true },
 }
 function U.tabDir(id)
     if id == "LFNTD" then return MACROS_ROOT .. "/LegacyFNTD" end
@@ -477,8 +471,8 @@ for id in pairs(TABS) do
         selectedMacro = "", autoPlay = false, autoExec = cfg.autoExecute and true or false,
         -- Legacy FNTD: юниты по умолчанию ставятся ПО ПОЗИЦИЯМ (Remote), в Universal — кликами
         clickMode = (id == "LFNTD") and "Remote" or (cfg.clickMode or "Roblox"),
-        -- авто-функции (используются во вкладке Legacy FNTD); spawnLock = удалять лишние спавны при Play (по умолчанию выкл.)
-        humanize = true, autoVote = false, voteGame = "1", voteNight = "1", voteDiff = "Easy", autoSpeed = false, speed = "2x", spawnLock = false,
+        -- авто-функции (используются во вкладке Legacy FNTD)
+        humanize = true, autoVote = false, voteGame = "1", voteNight = "1", voteDiff = "Easy", autoSpeed = false, speed = "2x",
     })
 end
 PL.tabs.OFNTD = nil -- вкладки OFNTD больше нет: её настройки выбрасываем (старые макросы остаются в папке Macros/OFNTD)
@@ -491,9 +485,6 @@ local function setMode(id)
     if FS_OK and not isfolder(MACROS_DIR) then pcall(makefolder, MACROS_DIR) end
     pcfg = PL.tabs[id]
     cfg.clickMode = pcfg.clickMode or "Roblox"
-    if pcfg.anchorPath == nil and cfg.anchorPath and not pcfg.anchorMigrated then pcfg.anchorPath = cfg.anchorPath end
-    pcfg.anchorMigrated = true
-    cfg.anchorPath = pcfg.anchorPath -- якорь у каждой вкладки свой
 end
 setMode(State.mode)
 
@@ -599,20 +590,10 @@ function U.sameComps(a, b)
     return true
 end
 
--- ЯКОРЬ КАРТЫ. Карта в каждом матче появляется в СЛУЧАЙНОМ месте мира, поэтому абсолютные
--- координаты из прошлого матча указывают мимо. Все позиции (спавн, путь, камера, точки кликов,
--- юниты) хранятся относительно точки самой карты и при повторе пересчитываются в мировые.
-local anchorPart, anchorName, anchorPath, anchorQuality
-local AnchorPref = { path = nil } -- якорь, записанный в макросе: при повторе ищем именно его
-function U.anchorCFOf(inst)
-    if inst:IsA("BasePart") then return inst.CFrame end
-    if inst:IsA("Model") then
-        local ok, cf = pcall(function() return inst:GetPivot() end)
-        if ok then return cf end
-    end
-    return nil
-end
-
+---------------------------------------------------------------------
+-- Координаты в макросе ПРОСТЫЕ (мировые, как есть): ни якоря карты, ни спавна нет.
+-- Единственная «точка отсчёта» — кнопка Position (стартовая позиция): не нажал — макрос просто выполняет действия.
+---------------------------------------------------------------------
 -- путь от workspace до объекта: { "Map", "Spawn" }
 function U.pathFromWorkspace(inst)
     local p, cur = {}, inst
@@ -624,324 +605,13 @@ function U.pathFromWorkspace(inst)
     return p
 end
 
--- НЕ якорь: персонажи, враги, башни, призраки постановки, камера, террейн
-function U.anchorExcluded(inst)
-    local troops = towersFolder()
-    local ghosts = U.ghostFolders()
-    local cur, depth = inst, 0
-    while cur and cur ~= workspace and depth < 24 do
-        depth = depth + 1
-        if cur == troops or cur == workspace.CurrentCamera or cur == workspace.Terrain then return true end
-        for _, g in ipairs(ghosts) do if cur == g then return true end end
-        if cur:IsA("Model") and cur:FindFirstChildOfClass("Humanoid") then return true end
-        local ln = cur.Name:lower()
-        if ln:find("lobby", 1, true) or ln:find("elevator", 1, true) or ln:find("portal", 1, true) then return true end
-        cur = cur.Parent
-    end
-    return false
-end
-
-GENERIC.mapWords = { "map", "path", "route", "waypoint", "lane", "track", "arena", "level", "stage", "battlefield" }
-
--- оценка детали как «точки карты»: чем выше, тем лучше подходит в якорь
-function U.anchorScore(part, numericSiblings)
-    local ln = part.Name:lower()
-    local sc = 0
-    if ln == "start" or ln == "spawn" or ln == "spawnlocation" or ln == "enemyspawn" or ln == "begin"
-        or ln == "startpoint" or ln == "spawnpoint" or ln == "entrance" or ln == "start1" then
-        sc = sc + 100
-    elseif ln:find("start", 1, true) or ln:find("spawn", 1, true) then
-        sc = sc + 60
-    end
-    if ln:find("waypoint", 1, true) or ln == "pathpart" or ln:find("^node") or ln:find("^point") or ln:find("checkpoint", 1, true) then
-        sc = sc + 50
-    end
-    local num = tonumber(ln)
-    if num and numericSiblings and numericSiblings >= 3 then sc = sc + 45 - math.min(num, 30) * 0.1 end
-    if ln:find("path", 1, true) or ln:find("route", 1, true) or ln:find("track", 1, true) or ln:find("lane", 1, true) then
-        sc = sc + 30
-    end
-    if sc <= 0 then return 0 end
-    local bonus, cur, d = 0, part.Parent, 0
-    while cur and cur ~= workspace and d < 4 do
-        local pn = cur.Name:lower()
-        for _, w in ipairs(GENERIC.mapWords) do
-            if pn:find(w, 1, true) then bonus = bonus + 15 break end
-        end
-        cur = cur.Parent
-        d = d + 1
-    end
-    sc = sc + math.min(bonus, 30)
-    if part.Parent == workspace then sc = sc - 40 end -- прямо в корне мира: часто стоит на месте
-    return sc
-end
-
--- Сканируем мир и возвращаем список кандидатов { inst, score, path }
--- (не чаще раза в 2 сек; при пустом результате тоже запоминаем, чтобы не сканировать каждый кадр)
-local anchorScan = { at = -10, list = {}, weak = nil }
-function U.scanAnchors(force)
-    if not force and os.clock() - anchorScan.at < 2 then return anchorScan.list, anchorScan.weak end
-    anchorScan.at = os.clock()
-    local list, weak, weakVol = {}, nil, 0
-    local numericCount = {}
-    local n = 0
-    local all = workspace:GetDescendants()
-    for _, d in ipairs(all) do
-        n = n + 1
-        if n > 25000 then break end
-        if d:IsA("BasePart") and d.Parent and tonumber(d.Name) then
-            numericCount[d.Parent] = (numericCount[d.Parent] or 0) + 1
-        end
-    end
-    n = 0
-    for _, d in ipairs(all) do
-        n = n + 1
-        if n > 25000 then break end
-        if d:IsA("BasePart") and d.Anchored and not d:IsA("Terrain") then
-            local sc = U.anchorScore(d, numericCount[d.Parent])
-            if sc >= 45 then
-                if not U.anchorExcluded(d) then
-                    local p = U.pathFromWorkspace(d)
-                    if p then list[#list + 1] = { inst = d, score = sc, path = p, key = table.concat(p, "/") } end
-                end
-            elseif d.CanCollide and d.Parent ~= workspace then
-                -- запасной вариант без имён: самая большая закреплённая деталь (основание карты)
-                local sz = d.Size
-                local vol = sz.X * sz.Y * sz.Z
-                local ln = d.Name:lower()
-                if vol > weakVol and math.max(sz.X, sz.Y, sz.Z) < 1500 and not ln:find("baseplate", 1, true)
-                    and not ln:find("sky", 1, true) and not U.anchorExcluded(d) then
-                    local p = U.pathFromWorkspace(d)
-                    if p then weak, weakVol = { inst = d, score = 0, path = p, key = table.concat(p, "/") }, vol end
-                end
-            end
-        end
-    end
-    table.sort(list, function(x, y)
-        if x.score ~= y.score then return x.score > y.score end
-        if #x.path ~= #y.path then return #x.path < #y.path end
-        return x.key < y.key
-    end)
-    anchorScan.list, anchorScan.weak = list, weak
-    return list, weak
-end
-
-function U.pathValid(p)
-    return type(p) == "table" and #p > 0
-end
-
-AnchorPref.locked = function() return false end -- переопределяется ниже: во время записи / повтора якорь менять нельзя
-AnchorPref.upgradeAt = 0
-
-local function currentAnchor()
-    if anchorPart and anchorPart.Parent then
-        -- слабый якорь (корневой Spawn / самая большая деталь) пересматриваем раз в 3 сек: вдруг уже загрузилась настоящая карта
-        local weakQ = (anchorQuality == "root" or anchorQuality == "weak")
-        if not weakQ or os.clock() - AnchorPref.upgradeAt < 3 or AnchorPref.locked() then
-            local cf = U.anchorCFOf(anchorPart)
-            if cf then return cf, anchorName end
-        else
-            AnchorPref.upgradeAt = os.clock()
-        end
-    end
-    anchorPart, anchorName, anchorPath, anchorQuality = nil, nil, nil, nil
-
-    local function take(inst, quality)
-        if not inst or not (inst:IsA("BasePart") or inst:IsA("Model")) then return nil end
-        local cf = U.anchorCFOf(inst)
-        if not cf then return nil end
-        anchorPart, anchorQuality = inst, quality
-        anchorPath = U.pathFromWorkspace(inst)
-        anchorName = anchorPath and table.concat(anchorPath, ".") or inst.Name
-        return cf, anchorName
-    end
-
-    -- 1) якорь, записанный в макросе (при повторе)
-    if U.pathValid(AnchorPref.path) then
-        local cf, nm = take(resolveFrom(workspace, AnchorPref.path), "macro")
-        if cf then return cf, nm end
-    end
-    -- 2) якорь, сохранённый кнопкой Anchor / F6
-    if U.pathValid(cfg.anchorPath) then
-        local cf, nm = take(resolveFrom(workspace, cfg.anchorPath), "manual")
-        if cf then return cf, nm end
-    end
-    -- 3) игра сама указывает точку спавна: ObjectValue Spawn / Start в ReplicatedStorage (у Legacy FNTD Values.Spawn)
-    do
-        local want = { spawn = true, start = true, spawnpoint = true, startpoint = true }
-        local holders = { ReplicatedStorage }
-        for _, n in ipairs(merged("state")) do
-            local f = ReplicatedStorage:FindFirstChild(n)
-            if f then holders[#holders + 1] = f end
-        end
-        for _, h in ipairs(holders) do
-            for _, ch in ipairs(h:GetChildren()) do
-                if ch:IsA("ObjectValue") and want[ch.Name:lower()] then
-                    local v = ch.Value
-                    if v and v:IsDescendantOf(workspace) and not (v:IsA("BasePart") and not v.Anchored) then
-                        local cf, nm = take(v, "game")
-                        if cf then return cf, nm end
-                    end
-                end
-            end
-        end
-    end
-    -- 4) известные имена (профиль игры и общий список)
-    for _, path in ipairs(merged("anchors")) do
-        local cf, nm = take(resolveFrom(workspace, path), "named")
-        if cf then return cf, nm end
-    end
-    -- 5) автопоиск по названиям и структуре карты
-    local list, weak = U.scanAnchors(false)
-    for _, c in ipairs(list) do
-        if c.inst.Parent then
-            local cf, nm = take(c.inst, "scan")
-            if cf then return cf, nm end
-        end
-    end
-    -- 6) корневые Spawn / SpawnLocation: могут стоять на месте (поэтому почти последний вариант)
-    for _, path in ipairs(GENERIC.anchorsLast) do
-        local inst = resolveFrom(workspace, path)
-        if inst and inst:IsA("BasePart") and not inst.Anchored then inst = nil end
-        local cf, nm = take(inst, "root")
-        if cf then return cf, nm end
-    end
-    -- 7) самая большая деталь карты
-    if weak and weak.inst.Parent then
-        local cf, nm = take(weak.inst, "weak")
-        if cf then return cf, nm end
-    end
-    return nil
-end
-
--- сбросить выбранный якорь (смена макроса / начало записи): path = якорь из макроса или nil
--- отпечаток карты: корень якоря + число объектов в его папках + размер якоря. У разных карт он разный,
--- поэтому макрос от одной карты не запустит движение на другой
-mapSigFn = function()
-    if not currentAnchor() or not anchorPart or not anchorPath then return nil end
-    local root = workspace:FindFirstChild(anchorPath[1])
-    if not root then return nil end
-    local cnt = 0
-    cnt = #root:GetChildren() -- только верхний уровень: глубже число объектов меняется по ходу матча
-    local sz = anchorPart:IsA("BasePart") and anchorPart.Size or Vector3.zero
-    return ("sig:%s:%d:%.1f,%.1f,%.1f"):format(table.concat(anchorPath, "."), cnt, sz.X, sz.Y, sz.Z)
-end
-
-function U.resetAnchor(path)
-    AnchorPref.path = U.pathValid(path) and path or nil
-    anchorPart, anchorName, anchorPath, anchorQuality = nil, nil, nil, nil
-    anchorScan.at = -10
-end
-
-function U.anchorQualityText(q)
-    return ({ macro = "из макроса", manual = "вручную", game = "указано игрой", named = "по имени", scan = "автопоиск",
-              root = "корневой Spawn (может стоять на месте!)", weak = "по размеру детали (ненадёжно)" })[q or ""] or "нет"
-end
-
--- якорь макроса из файла (в старых макросах был только текст «Map.Spawn»)
-function U.macroAnchorPath(macro)
-    if type(macro) ~= "table" then return nil end
-    if U.pathValid(macro.AnchorPath) then return macro.AnchorPath end
-    if type(macro.Anchor) == "string" and macro.Anchor ~= "" then return U.splitPath(macro.Anchor) end
-    return nil
-end
-
----------------------------------------------------------------------
--- Спавны (ТОЛЬКО вкладка Legacy FNTD): запоминаем, у какого спавна стоит персонаж; по желанию («Remove other spawns»)
--- при Play остальные спавны удаляются (у вкладки Universal TD ничего не удаляется)
----------------------------------------------------------------------
-function U.spawnList()
-    local troops, ghosts = towersFolder(), U.ghostFolders()
-    local out = {}
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("BasePart") and d.Parent ~= workspace and (d:IsA("SpawnLocation") or (d.Anchored and d.Name:lower():match("^spawn%d*$"))) then
-            local bad, cur, depth = false, d.Parent, 0
-            while cur and cur ~= workspace and depth < 24 do
-                depth = depth + 1
-                if cur == troops or (cur:IsA("Model") and cur:FindFirstChildOfClass("Humanoid")) then bad = true break end
-                for _, g in ipairs(ghosts) do
-                    if cur == g then bad = true break end
-                end
-                if bad then break end
-                cur = cur.Parent
-            end
-            if not bad then
-                local p = U.pathFromWorkspace(d)
-                if p then out[#out + 1] = { inst = d, path = p, key = table.concat(p, "/") } end
-            end
-        end
-    end
-    table.sort(out, function(a, b) return a.key < b.key end)
-    for i, v in ipairs(out) do v.index = i end
-    return out
-end
-
--- какой спавн ближе всего к персонажу (там он заспавнился / телепортировался) -> запись для макроса
-local SpawnLock = {}
-function SpawnLock.remember()
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return nil, "персонаж не найден" end
-    local list = U.spawnList()
-    if #list == 0 then return nil, "спавнов на карте не найдено" end
-    local best, bd
-    for _, sp in ipairs(list) do
-        local d = (sp.inst.Position - hrp.Position).Magnitude
-        if not bd or d < bd then best, bd = sp, d end
-    end
-    return { Name = best.inst.Name, Path = best.path, Index = best.index, Count = #list,
-             Class = best.inst.ClassName, Dist = r3(bd) }, nil
-end
-
--- оставить запомненный спавн, остальные удалить. Возвращает: сколько удалено, ошибка, имя оставленного
-function SpawnLock.apply(sl)
-    if type(sl) ~= "table" then return 0, "нет данных о спавне" end
-    local list = U.spawnList()
-    if #list == 0 then return 0, "спавнов на карте нет" end
-    local keep
-    if U.pathValid(sl.Path) then
-        local inst = resolveFrom(workspace, sl.Path)
-        for _, sp in ipairs(list) do
-            if sp.inst == inst then keep = sp break end
-        end
-    end
-    if not keep and sl.Name then
-        for _, sp in ipairs(list) do
-            if sp.inst.Name == sl.Name then keep = sp break end
-        end
-    end
-    if not keep and sl.Index and sl.Count == #list and list[sl.Index] then keep = list[sl.Index] end
-    if not keep then return 0, "нужный спавн («" .. tostring(sl.Name) .. "») не найден — ничего не удалено" end
-    local removed = 0
-    for _, sp in ipairs(list) do
-        if sp ~= keep and sp.inst ~= anchorPart then -- точку отсчёта карты (якорь) не трогаем
-            if pcall(function() sp.inst:Destroy() end) then removed = removed + 1 end
-        end
-    end
-    return removed, nil, keep.inst.Name
-end
-
-local Space = { mode = "World" } -- "Map" = координаты относительно якоря карты
-function U.relCF(cf)
-    if Space.mode == "Map" then
-        local a = currentAnchor()
-        if a then return a:ToObjectSpace(cf) end
-    end
-    return cf
-end
-function U.relPt(v)
-    if Space.mode == "Map" then
-        local a = currentAnchor()
-        if a then v = a:PointToObjectSpace(v) end
-    end
+-- Vector3 -> { x, y, z } (3 знака), массив -> Vector3 (nil, если это не массив)
+function U.pt(v)
     return { r3(v.X), r3(v.Y), r3(v.Z) }
 end
-function U.relVec(v)
-    if Space.mode == "Map" then
-        local a = currentAnchor()
-        if a then v = a:VectorToObjectSpace(v) end
-    end
-    return { r3(v.X), r3(v.Y), r3(v.Z) }
+function U.vec3(arr)
+    if type(arr) ~= "table" then return nil end
+    return Vector3.new(arr[1], arr[2], arr[3])
 end
 
 ---------------------------------------------------------------------
@@ -1162,7 +832,7 @@ function U.worldInfo(x, y)
         local ray = cam:ViewportPointToRay(x, y)
         local hit = workspace:Raycast(ray.Origin, ray.Direction * 2000, rayParams)
         local pt = hit and hit.Position or (ray.Origin + ray.Direction * 500)
-        local info = { Pos = U.relPt(pt) }
+        local info = { Pos = U.pt(pt) }
         local troops = towersFolder()
         if hit and troops then
             local cur = hit.Instance
@@ -1170,8 +840,8 @@ function U.worldInfo(x, y)
                 if cur.Parent == troops then
                     local pv = cur:GetPivot().Position
                     info.Model = cur
-                    info.UnitPos = U.relPt(pv)
-                    info.Off = U.relVec(pt - pv)
+                    info.UnitPos = U.pt(pv)
+                    info.Off = U.pt(pt - pv)
                     break
                 end
                 cur = cur.Parent
@@ -1323,7 +993,7 @@ end
 -- Запись
 ---------------------------------------------------------------------
 local Recorder = {
-    active = false, armed = false, starting = false, t0 = 0, actions = {},
+    active = false, armed = false, t0 = 0, actions = {},
     pendClick = {}, pendKey = {}, unitKey = {}, nextKey = 0,
     selectedKey = nil, lastWorld = nil, lastWorldClock = 0,
     lastMove = nil, lastCam = nil, lastFov = nil,
@@ -1331,9 +1001,7 @@ local Recorder = {
     conns = {}, waveStart = 0, snapshot = nil,
     seen = 0, skipped = { ui = 0, touch = 0, err = 0 },
 }
-local Replay = { space = "World", playing = false, token = 0, sameView = false, cross = false, cal = Vector2.new(0, 0), moveEnabled = false, anchorUntil = 0, t0 = 0 }
-
-AnchorPref.locked = function() return Recorder.active or Replay.playing or false end
+local Replay = { playing = false, token = 0, sameView = false, cross = false, cal = Vector2.new(0, 0), moveEnabled = false, anchorUntil = 0, t0 = 0 }
 
 function U.nowSec() return math.floor((os.clock() - Recorder.t0) * 1000 + 0.5) / 1000 end
 
@@ -1385,7 +1053,7 @@ end
 -- Remote-запись (Legacy FNTD): в макрос идут вызовы сервера, появление / удаление юнитов и ХОДЬБА персонажа (Move / Jump)
 Recorder.keepKinds = { Remote = true, UnitAdded = true, UnitRemoved = true, Move = true, Jump = true }
 function Recorder.remoteAllowed(path)
-    if not TABS[State.mode].spawnLock then return true end
+    if not TABS[State.mode].fixed then return true end
     local last = tostring(path[#path]):lower()
     return ({ summontower = true, upgrade = true, target = true, sell = true })[last] == true
 end
@@ -1540,7 +1208,7 @@ function U.showOverlay(kind)
 
         local b = mkBtn(270, -10, 10, isRec and Color3.fromRGB(170, 25, 25) or Color3.fromRGB(30, 130, 60), isRec and "● REC" or "▶ PLAY")
         recBtn = b
-        if isRec and not TABS[State.mode].spawnLock then
+        if isRec and not TABS[State.mode].fixed then
             -- POS: сохранить текущую позицию персонажа (точка маршрута) — F6 на ПК
             posBtn = mkBtn(270, -10, 50, Color3.fromRGB(40, 90, 170), pcMode() and "POSITION (F6)" or "POSITION")
             posBtn.Activated:Connect(function() Recorder.addPosition() end)
@@ -1668,17 +1336,9 @@ function U.ser(v, depth)
         if v ~= v or v == math.huge or v == -math.huge then return { t = "num", v = tostring(v) } end
         return v
     elseif ty == "Vector3" then
-        if Space.mode == "Map" and v.Magnitude > 3 then
-            local a = currentAnchor()
-            if a then local r = a:PointToObjectSpace(v) return { t = "rv3", v = { r.X, r.Y, r.Z } } end
-        end
         return { t = "v3", v = { v.X, v.Y, v.Z } }
     elseif ty == "Vector2" then return { t = "v2", v = { v.X, v.Y } }
     elseif ty == "CFrame" then
-        if Space.mode == "Map" then
-            local a = currentAnchor()
-            if a then return { t = "rcf", v = { a:ToObjectSpace(v):GetComponents() } } end
-        end
         return { t = "cf", v = { v:GetComponents() } }
     elseif ty == "Color3" then return { t = "c3", v = { v.R, v.G, v.B } }
     elseif ty == "EnumItem" then return { t = "en", v = tostring(v) }
@@ -1687,7 +1347,7 @@ function U.ser(v, depth)
         local u = U.unitModelOf(v)
         if u == v then
             local pv = u:GetPivot().Position
-            return { t = "unit", key = U.unitKeyFor(u), name = u.Name, pos = U.relPt(pv), rel = (Space.mode == "Map") or nil }
+            return { t = "unit", key = U.unitKeyFor(u), name = u.Name, pos = U.pt(pv) }
         end
         return { t = "inst", p = U.instPath(v), n = v.Name }
     elseif ty == "table" then
@@ -1720,21 +1380,8 @@ function U.deser(v)
         local ok, res = pcall(function() return Enum[en][item] end)
         return ok and res or nil
     elseif t == "lp" then return LocalPlayer
-    elseif t == "rv3" then
-        local a = currentAnchor()
-        return a and a:PointToWorldSpace(Vector3.new(v.v[1], v.v[2], v.v[3])) or nil
-    elseif t == "rcf" then
-        local a = currentAnchor()
-        local rc = U.cfFrom(v.v)
-        return (a and rc) and (a * rc) or nil
     elseif t == "unit" then
         local pos = v.pos
-        if v.rel then
-            local a = currentAnchor()
-            if not a then return nil end
-            local w = a:PointToWorldSpace(Vector3.new(pos[1], pos[2], pos[3]))
-            pos = { w.X, w.Y, w.Z }
-        end
         local mapped = v.key and Replay.unitMap and Replay.unitMap[v.key]
         if mapped and mapped.Parent then return mapped end
         return U.findUnit(v.name, pos)
@@ -1904,7 +1551,7 @@ local function hookRecorderSources()
             local okp, pv = pcall(function() return u:GetPivot().Position end)
             snap.Units[#snap.Units + 1] = {
                 Key = U.unitKeyFor(u), Name = u.Name,
-                Pos = okp and U.relPt(pv) or nil,
+                Pos = okp and U.pt(pv) or nil,
             }
             U.hookUnit(u)
         end
@@ -1917,7 +1564,7 @@ end
 -- нажмёшь POSITION (F6 на ПК / синяя кнопка под REC): первое нажатие = спавн (стартовая
 -- позиция макроса), следующие = точки маршрута.
 function Recorder.start()
-    if Recorder.active or Recorder.starting then return end
+    if Recorder.active then return end
     if Recorder.saving then notify("Запись", "Подожди, идёт сохранение…", 2) return end
     if os.clock() < (Recorder.busyUntil or 0) then return end
     if Replay.playing then notify("Запись", "Сначала останови макрос", 3) return end
@@ -1937,11 +1584,9 @@ function Recorder.start()
     Recorder.posCount, Recorder.startPos, Recorder.startPosTime = 0, nil, nil
     -- спавн, заданный раньше кнопкой POSITION (вне записи), сохраняется
     local prev = U.loadMacro(name)
-    local lockTab = TABS[State.mode].spawnLock
-    -- вкладка Legacy FNTD: телепорта на старт нет вообще, вместо него запоминается спавн (SpawnLock)
+    local lockTab = TABS[State.mode].fixed
+    -- вкладка Legacy FNTD: ни спавн, ни позиция спавна НЕ запоминаются; в Universal TD точка старта — только кнопка Position
     Recorder.manualStart = (not lockTab and prev and prev.StartPositionManual and type(prev.StartPosition) == "table") and prev.StartPosition or nil
-    Recorder.manualSpawn = (lockTab and prev and type(prev.SpawnLock) == "table") and prev.SpawnLock or nil
-    Recorder.spawnLock = nil
     Recorder.remoteOnly = (lockTab and pcfg.clickMode == "Remote") and true or false
     Recorder.pendMove, Recorder.moveT, Recorder.jumping = nil, 0, false
     Recorder.speed = Recorder.gameSpeed()
@@ -1958,42 +1603,15 @@ function Recorder.start()
     -- реальное движение). Делается ДО любых хуков, поэтому сбой хука его не ломает.
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    -- пространство координат: относительно карты (если нашли якорь) или мировое.
-    -- Якорь выбираем заново (не берём старый из прошлого повтора) и ждём карту до 4 сек, если она ещё грузится.
-    Recorder.starting = true
-    U.resetAnchor(nil)
-    local anc, ancName = currentAnchor()
-    local waitedAnchor = 0
-    while (not anc or anchorQuality == "root" or anchorQuality == "weak") and waitedAnchor < 4 and State.Alive do
-        if waitedAnchor == 0 then notify("Запись", "Ищу карту… (до 4 с) — клики пока не пишутся", 3) end
-        task.wait(0.5)
-        waitedAnchor = waitedAnchor + 0.5
-        anc, ancName = currentAnchor()
-    end
-    Recorder.starting = false
-    Space.mode = anc and "Map" or "World"
-    Recorder.spaceUsed, Recorder.anchorName = Space.mode, ancName
-    Recorder.anchorPath, Recorder.anchorQuality = anchorPath, anchorQuality
-    if hrp then Recorder.lastMove = U.comps12(U.relCF(hrp.CFrame)) end
+    if hrp then Recorder.lastMove = U.comps12(hrp.CFrame) end
     local cam = workspace.CurrentCamera
-    if cam then Recorder.lastCam, Recorder.lastFov = U.comps12(U.relCF(cam.CFrame)), r3(cam.FieldOfView) end
+    if cam then Recorder.lastCam, Recorder.lastFov = U.comps12(cam.CFrame), r3(cam.FieldOfView) end
 
     Recorder.t0 = os.clock()
     Recorder.name = name
     Recorder.active = true
     hideRayfield()
     U.showOverlay("REC")
-    if Space.mode ~= "Map" then
-        overlayNote("⚠ нет якоря карты — позиции абсолютные", 5)
-    elseif anchorQuality == "root" or anchorQuality == "weak" then
-        overlayNote("⚠ якорь ненадёжный (" .. U.anchorQualityText(anchorQuality) .. ") — позиции могут съехать", 6)
-    end
-    print(("[BHL] Якорь карты: %s (%s)"):format(tostring(ancName), U.anchorQualityText(anchorQuality)))
-    if lockTab and pcfg.spawnLock == true then
-        -- спавн, у которого стоит персонаж прямо сейчас (если он рядом)
-        local sl = SpawnLock.remember()
-        if sl and sl.Dist <= 80 then Recorder.spawnLock = sl end
-    end
     if Recorder.learnTowers then pcall(Recorder.learnTowers) end
     local okh, errh = pcall(hookRecorderSources)
     if not okh then warn("[BHL] hookRecorderSources:", errh) end
@@ -2079,24 +1697,19 @@ function Recorder.finish(byUi)
     local data = U.newMacroData(Recorder.name)
     data.Map = U.mapName()
     data.GameName = GAME_NAME
-    data.Space = Recorder.spaceUsed or "World"
-    data.Anchor = Recorder.anchorName
-    data.AnchorPath = Recorder.anchorPath
-    data.AnchorQuality = Recorder.anchorQuality
     data.StartPosition = Recorder.startPos or Recorder.manualStart
     data.StartPositionManual = (data.StartPosition ~= nil) and true or nil -- задана вручную кнопкой POSITION
     data.Tab = State.mode
     data.RecordedSpeed = Recorder.speed
     Recorder.seenOther = nil
-    Recorder.log(("SAVE %s: actions=%d remotes=%d anchor=%s (%s) mode=%s"):format(tostring(Recorder.name), #actions,
-        Recorder.remoteCount or 0, tostring(Recorder.anchorName), tostring(Recorder.anchorQuality), tostring(Recorder.remoteOnly and "Remote" or "Click")))
+    Recorder.log(("SAVE %s: actions=%d remotes=%d mode=%s"):format(tostring(Recorder.name), #actions,
+        Recorder.remoteCount or 0, tostring(Recorder.remoteOnly and "Remote" or "Click")))
     if Recorder.remoteOnly and (Recorder.remoteCount or 0) == 0 then
         notify("Запись", "⚠ Ни одного Remote не записано — смотри Copy Log", 8)
     end
     data.Mode = Recorder.remoteOnly and "Remote" or nil
-    if TABS[State.mode].spawnLock then
-        data.StartPosition, data.StartPositionManual = nil, nil -- Legacy FNTD: автотелепорта нет
-        data.SpawnLock = Recorder.spawnLock or Recorder.manualSpawn
+    if TABS[State.mode].fixed then
+        data.StartPosition, data.StartPositionManual = nil, nil -- Legacy FNTD: позиция спавна и сам спавн не запоминаются
     end
     data.Snapshot = Recorder.snapshot
     data.Stats = stats
@@ -2108,16 +1721,12 @@ function Recorder.finish(byUi)
     if ok then
         notify("Запись", ("■ Сохранено «%s»: %d действий, %.0f сек\nКликов нажато: %d (мимо меню: %d, тач без кнопки: %d)"):format(Recorder.name, #actions, endT, Recorder.seen, Recorder.skipped.ui, Recorder.skipped.touch), 5)
         if saveNote then notify("Запись", "Примечание: " .. tostring(saveNote), 5) end
-        if TABS[State.mode].spawnLock then
-            if data.SpawnLock then
-                notify("Запись", ("Спавн запомнен: «%s» ✔ (телепорта нет)"):format(tostring(data.SpawnLock.Name)), 5)
-            else
-                notify("Запись", "Спавн не запомнен (рядом нет спавнов)", 6)
-            end
+        if TABS[State.mode].fixed then
+            -- Legacy FNTD: спавн / позиция / якорь не запоминаются — сообщать нечего
         elseif data.StartPosition then
-            notify("Запись", "Спавн в макросе: ✔ (при Play персонаж телепортируется туда)", 5)
+            notify("Запись", "Position сохранён ✔ (при Play персонаж встанет в эту точку)", 5)
         else
-            notify("Запись", "⚠ Спавн НЕ сохранён — при Play телепорта не будет. Нажми POSITION во время записи.", 7)
+            notify("Запись", "Position не нажимали — при Play макрос просто выполнит действия, без телепорта", 6)
         end
     else
         warn("[BHL] save failed:", saveNote)
@@ -2133,7 +1742,7 @@ track(RunService.Heartbeat:Connect(function()
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if hrp then
-        local c = U.comps12(U.relCF(hrp.CFrame))
+        local c = U.comps12(hrp.CFrame)
         if not U.sameComps(c, Recorder.lastMove) then
             if Recorder.remoteOnly then
                 Recorder.pendMove = c -- в Remote-режиме путь пишется раз в 0.25 с (иначе файл огромный)
@@ -2159,7 +1768,7 @@ track(RunService.Heartbeat:Connect(function()
     end
     local cam = workspace.CurrentCamera
     if cam then
-        local c, fov = U.comps12(U.relCF(cam.CFrame)), r3(cam.FieldOfView)
+        local c, fov = U.comps12(cam.CFrame), r3(cam.FieldOfView)
         if not U.sameComps(c, Recorder.lastCam) or fov ~= Recorder.lastFov then
             Recorder.lastCam, Recorder.lastFov = c, fov
             addAction({ Kind = "Camera", CFrame = c, Fov = fov }, true)
@@ -2174,82 +1783,38 @@ function Recorder.addPosition()
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then notify("Position", "Персонаж не найден", 3) return end
 
-    if Recorder.active and TABS[State.mode].spawnLock then
-        -- Legacy FNTD: запоминаем спавн (имя / номер), в котором стоит персонаж. Телепорта и точки старта нет
-        local sl, err = SpawnLock.remember()
-        if not sl then notify("Position", tostring(err), 4) return end
-        Recorder.spawnLock = sl
-        pcall(function() if posBtn then posBtn:Destroy() end end)
-        posBtn = nil
-        overlayNote("✔ СПАВН «" .. sl.Name .. "» ЗАПОМНЕН", 2.5)
-        notify("Position", ("Спавн «%s» (№%d из %d) запомнен"):format(sl.Name, sl.Index, sl.Count), 4)
-        return
-    end
-
     if Recorder.active then
         if Recorder.startPos then
-            notify("Position", "Спавн уже сохранён", 2)
+            notify("Position", "Позиция уже сохранена", 2)
             return
         end
         -- единственное нажатие = позиция спавна (стартовая позиция макроса); кнопка после него пропадает
-        local c = U.comps12(U.relCF(hrp.CFrame))
+        local c = U.comps12(hrp.CFrame)
         Recorder.startPos = c
         Recorder.startPosTime = U.nowSec()
         addAction({ Kind = "Position", Name = "Start", CFrame = c })
         pcall(function() if posBtn then posBtn:Destroy() end end)
         posBtn = nil
-        overlayNote("✔ СПАВН СОХРАНЁН", 2.5)
-        notify("Position", ("Спавн сохранён (%.0f, %.0f, %.0f). Дальше пишется всё остальное"):format(c[1], c[2], c[3]), 4)
+        overlayNote("✔ POSITION СОХРАНЁН", 2.5)
+        notify("Position", ("Позиция сохранена (%.0f, %.0f, %.0f). Дальше пишется всё остальное"):format(c[1], c[2], c[3]), 4)
         return
     end
 
-    -- вне записи: задаём стартовую позицию выбранного макроса (в его же системе координат)
+    -- вне записи: задаём стартовую позицию выбранного макроса
     if Recorder.saving or Replay.playing then return end
     local name = pcfg.selectedMacro
     if not name or name == "" or name == NO_MACRO then
         notify("Position", "Сначала создай и выбери макрос", 3) return
     end
-    if TABS[State.mode].spawnLock then
-        local sl, err = SpawnLock.remember()
-        if not sl then notify("Position", tostring(err), 4) return end
-        local macro = U.loadMacro(name) or U.newMacroData(name)
-        macro.SpawnLock = sl
-        macro.StartPosition, macro.StartPositionManual = nil, nil
-        macro.Tab = State.mode
-        local oks, errs = U.saveMacro(name, macro)
-        if oks then
-            notify("Position", ("Спавн «%s» (№%d из %d) запомнен в «%s»"):format(sl.Name, sl.Index, sl.Count, name), 5)
-        else
-            notify("Position", "Не удалось сохранить: " .. tostring(errs), 6)
-        end
-        return
-    end
-    local worldCf = hrp.CFrame
+    local c = U.comps12(hrp.CFrame)
     task.spawn(function()
         local macro = U.loadMacro(name) or U.newMacroData(name)
-        local hasActions = type(macro.Actions) == "table" and #macro.Actions > 0
-        U.resetAnchor(hasActions and U.macroAnchorPath(macro) or nil) -- у записанного макроса свой якорь
-        local mode
-        if macro.Space ~= nil then mode = macro.Space
-        elseif hasActions then mode = "World"
-        else mode = currentAnchor() and "Map" or "World" end
-        local cf = worldCf
-        if mode == "Map" then
-            local a = currentAnchor()
-            if not a then notify("Position", "Нет якоря карты — встань в матче (карта должна быть загружена)", 5) return end
-            cf = a:ToObjectSpace(cf)
-            if not hasActions or not U.pathValid(macro.AnchorPath) then
-                macro.AnchorPath, macro.Anchor, macro.AnchorQuality = anchorPath, anchorName, anchorQuality
-            end
-        end
-        local c = U.comps12(cf)
         macro.StartPosition = c
         macro.StartPositionManual = true
-        macro.Space = mode
         macro.Map = macro.Map or U.mapName()
         local ok, err = U.saveMacro(name, macro)
         if ok then
-            notify("Position", ("Стартовая позиция «%s» сохранена (%s)"):format(name, mode == "Map" and "от карты" or "абсолютная"), 4)
+            notify("Position", ("Стартовая позиция «%s» сохранена"):format(name), 4)
         else
             notify("Position", "Не удалось сохранить: " .. tostring(err), 6)
         end
@@ -2294,17 +1859,7 @@ local function buildClick(input, ut, b, p, gp)
 end
 
 function U.onInput(input, down, gp)
-    if not Recorder.active then
-        -- запись ещё готовится (ищет карту до 4 с): клик в этот момент потерялся бы молча — говорим об этом
-        if Recorder.starting and down and U.buttonIndex(input.UserInputType) then
-            Recorder.log("клик НЕ записан: запись ещё запускается (ищу карту)")
-            if os.clock() - (Recorder.startWarn or 0) > 2 then
-                Recorder.startWarn = os.clock()
-                notify("Запись", "Ещё запускаюсь — подожди секунду и кликай", 2)
-            end
-        end
-        return
-    end
+    if not Recorder.active then return end
     local ut = input.UserInputType
 
     if ut == Enum.UserInputType.Keyboard then
@@ -2399,7 +1954,7 @@ do
             task.wait(0.1)
             pcall(function()
                 local pv = child:GetPivot().Position
-                added.Pos = U.relPt(pv)
+                added.Pos = U.pt(pv)
                 added.Attrs, added.Values = U.snapAttrs(child)
                 if Recorder.active then U.hookUnit(child) end
                 if placeA then
@@ -2510,37 +2065,6 @@ function Replay.stop(silent)
     setStatus("Остановлено")
 end
 
--- записанное (относительно карты) -> мировое, по текущей позиции карты в ЭТОМ матче
-function U.worldCF(c)
-    local cf = U.cfFrom(c)
-    if not cf then return nil end
-    if Replay.space == "Map" then
-        local a = currentAnchor()
-        if not a then return nil end
-        return a * cf
-    end
-    return cf
-end
-function U.worldPt(arr)
-    if type(arr) ~= "table" then return nil end
-    local v = Vector3.new(arr[1], arr[2], arr[3])
-    if Replay.space == "Map" then
-        local a = currentAnchor()
-        if not a then return nil end
-        return a:PointToWorldSpace(v)
-    end
-    return v
-end
-function U.worldVec(arr)
-    if type(arr) ~= "table" then return Vector3.zero end
-    local v = Vector3.new(arr[1], arr[2], arr[3])
-    if Replay.space == "Map" then
-        local a = currentAnchor()
-        if a then return a:VectorToWorldSpace(v) end
-    end
-    return v
-end
-
 -- Куда кликнуть на ЭТОМ экране
 function U.resolveClick(a)
     local off = Vector2.new(0, cfg.clickOffsetY or 0)
@@ -2564,7 +2088,7 @@ function U.resolveClick(a)
     -- 2) юнит: ищем заново рядом с записанной позицией (с учётом того, где карта в этом матче)
     if cam and a.UnitPos then
         local troops = towersFolder()
-        local want = U.worldPt(a.UnitPos)
+        local want = U.vec3(a.UnitPos)
         if troops and want then
             local best, bestD
             for _, m in ipairs(troops:GetChildren()) do
@@ -2577,7 +2101,7 @@ function U.resolveClick(a)
                 end
             end
             if best then
-                local v, on = cam:WorldToViewportPoint(best + U.worldVec(a.Off))
+                local v, on = cam:WorldToViewportPoint(best + (U.vec3(a.Off) or Vector3.zero))
                 if on and v.Z > 0 then return Vector2.new(v.X, v.Y) + off end
             end
         end
@@ -2586,7 +2110,7 @@ function U.resolveClick(a)
     -- 3) точка в мире (постановка юнита и т.п.): проецируем её через ТЕКУЩУЮ камеру,
     --    поэтому клик попадает в то же место карты, даже если карта стоит в другом месте мира
     if cam and a.Pos then
-        local wp = U.worldPt(a.Pos)
+        local wp = U.vec3(a.Pos)
         if wp then
             local v, on = cam:WorldToViewportPoint(wp)
             if on and v.Z > 0 then return Vector2.new(v.X, v.Y) + off end
@@ -2668,7 +2192,7 @@ end
 
 -- Ходьба при повторе: персонаж ИДЁТ к записанной точке (Humanoid:MoveTo), без телепортов; прыжок — как нажатие пробела
 function U.walkTo(a)
-    local cf = U.worldCF(a.CFrame)
+    local cf = U.cfFrom(a.CFrame)
     if not cf or cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -2798,14 +2322,14 @@ local function runEntry(e)
     local a, f = e.a, e.f
     if f == "Position" then
         if not Replay.moveEnabled then return end
-        local cf = U.worldCF(a.CFrame)
+        local cf = U.cfFrom(a.CFrame)
         if not cf or cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
         Replay.moveCF, Replay.moved = cf, true
         U.snapTo(cf) -- телепорт в записанную позицию ровно в её секунду по макросу
         print(("[BHL] Position «%s» на %.2f с → телепорт (%.0f, %.0f, %.0f)"):format(tostring(a.Name), a.Time or 0, cf.Position.X, cf.Position.Y, cf.Position.Z))
     elseif f == "Move" then
         if not Replay.moveEnabled then return end
-        local cf = U.worldCF(a.CFrame)
+        local cf = U.cfFrom(a.CFrame)
         -- не отправляем в пустоту / под карту
         if not cf or cf.Position.Y < workspace.FallenPartsDestroyHeight + 30 then return end
         -- путь движения: персонаж идёт за ним (followMove). Телепортов отсюда нет —
@@ -3001,7 +2525,6 @@ function Replay.runRemote(macro, name, myToken)
 end
 
 function Replay.start(name)
-    if Replay.starting then return end
     if Replay.playing then Replay.stop(true) end
     if Recorder.active or Recorder.armed then notify("Macros", "Идёт запись", 3) return end
     local macro = U.loadMacro(name)
@@ -3033,50 +2556,16 @@ function Replay.start(name)
     Replay.sameView = (mv and math.abs((mv.X or 0) - vp.X) <= 2 and math.abs((mv.Y or 0) - vp.Y) <= 2) and true or false
     Replay.cross = (macro.Device ~= nil and macro.Device ~= (pcMode() and "PC" or "Mobile"))
     Replay.cal = Vector2.new(0, 0)
-    Replay.space = macro.Space or "World"
-
-    -- якорь карты берём ТОТ ЖЕ, что был при записи; если его нет в этом матче — автопоиск и предупреждение
-    U.resetAnchor(U.macroAnchorPath(macro))
-    if Replay.space == "Map" then
-        local acf, aname = currentAnchor()
-        if not acf then
-            Replay.starting = true
-            local t0a = os.clock()
-            while not acf and os.clock() - t0a < 6 and State.Alive do
-                task.wait(0.5)
-                acf, aname = currentAnchor()
-            end
-            Replay.starting = false
-            if Recorder.active or Recorder.armed or not State.Alive then return end
-        end
-        if acf and anchorQuality ~= "macro" then
-            notify("Macros", ("Якорь из макроса «%s» не найден — беру «%s» (%s). Если позиции съезжают, перезапиши макрос в матче"):format(
-                tostring(macro.Anchor), tostring(aname), U.anchorQualityText(anchorQuality)), 8)
-        end
-        print(("[BHL] Якорь повтора: %s (%s)"):format(tostring(aname), U.anchorQualityText(anchorQuality)))
+    if macro.Space == "Map" then
+        notify("Macros", "Макрос записан со старым якорем карты — якоря больше нет. Запиши его заново", 7)
+        return
     end
-
-    -- вкладка Legacy FNTD: оставляем запомненный спавн, остальные спавны удаляем (сразу при Play).
-    -- Делается ПОСЛЕ выбора якоря карты, чтобы случайно не удалить точку отсчёта.
-    if TABS[State.mode].spawnLock and pcfg.spawnLock == true and macro.SpawnLock then
-        currentAnchor()
-        local removed, errSp, kept = SpawnLock.apply(macro.SpawnLock)
-        if errSp then
-            notify("Спавн", errSp, 5)
-        else
-            notify("Спавн", ("Оставлен «%s», удалено лишних спавнов: %d"):format(tostring(kept), removed), 4)
-        end
-    end
-
     local tl = U.buildTimeline(macro.Actions, remoteMode)
     if #tl == 0 then notify("Macros", "В макросе нет исполняемых действий", 3) return end
 
     -- движение отключаем, если макрос записан на другой карте (иначе персонаж окажется за картой / упадёт)
     local curMap = U.mapName()
     Replay.noMove = (not U.inMatch()) or (macro.Map ~= nil and curMap ~= nil and macro.Map ~= curMap)
-    if Replay.space == "Map" and not currentAnchor() then
-        Replay.noMove = true -- не нашли точку карты, от которой записаны координаты
-    end
     if Replay.noMove and not remoteMode then
         notify("Macros", ("Движение отключено: карта макроса «%s», сейчас «%s»"):format(tostring(macro.Map), tostring(curMap)), 5)
     end
@@ -3084,12 +2573,12 @@ function Replay.start(name)
     local hrp0 = ch0 and ch0:FindFirstChild("HumanoidRootPart")
     Replay.startCF = hrp0 and hrp0.CFrame or nil
 
-    -- ПОКА СПАВН НЕ СОХРАНЁН В МАКРОСЕ — ПЕРСОНАЖ НИКУДА НЕ ТЕЛЕПОРТИРУЕТСЯ И ПО ПУТИ НЕ ХОДИТ.
-    -- Если спавн сохранён: встаёт туда, потом идёт по записи.
+    -- Position не нажимали (нет стартовой позиции) — персонаж никуда не телепортируется и по пути не ходит, макрос просто
+    -- выполняет действия. Нажимали: встаёт в сохранённую точку, потом идёт по записи.
     Replay.moveEnabled = (not Replay.noMove) and (macro.StartPosition ~= nil)
-    if TABS[State.mode].spawnLock then Replay.moveEnabled = false end -- Legacy FNTD: никакого автотелепорта / хождения
+    if TABS[State.mode].fixed then Replay.moveEnabled = false end -- Legacy FNTD: никакого автотелепорта / хождения
     if not macro.StartPosition then
-        print("[BHL] В макросе нет сохранённого спавна — персонаж не телепортируется")
+        print("[BHL] В макросе нет стартовой позиции (Position) — только действия, без телепорта")
     end
     Replay.moved, Replay.moveCF = false, nil
     Replay.playing = true
@@ -3098,9 +2587,7 @@ function Replay.start(name)
     hideRayfield()      -- после playing = true, иначе «сторож» сразу завершится
     U.showOverlay("PLAY")
     if Replay.noMove then
-        overlayNote(Replay.space == "Map" and not currentAnchor() and "⚠ не найдена точка карты — без телепорта" or "⚠ другая карта — без телепорта", 6)
-    elseif not macro.StartPosition and not TABS[State.mode].spawnLock then
-        overlayNote("⚠ в макросе нет спавна — без телепорта", 6)
+        overlayNote("⚠ другая карта — без телепорта", 6)
     end
     local cam = workspace.CurrentCamera
     prevCamType = cam and cam.CameraType
@@ -3113,7 +2600,7 @@ function Replay.start(name)
 
         -- стартовая позиция макроса: телепортируемся туда и идём дальше
         if macro.StartPosition and Replay.moveEnabled then
-            local cf = U.worldCF(macro.StartPosition)
+            local cf = U.cfFrom(macro.StartPosition)
             if cf and cf.Position.Y >= workspace.FallenPartsDestroyHeight + 30 then
                 if U.snapTo(cf) then
                     Replay.moveCF, Replay.moved = cf, true
@@ -3165,14 +2652,8 @@ function Replay.start(name)
                 if not c then return end
                 local tnow = os.clock() - Replay.t0
                 while camT[ci + 1] and camT[ci + 1] <= tnow do ci = ci + 1 end
-                local ccf = camC[ci]
-                if Replay.space == "Map" then
-                    local an = currentAnchor()
-                    if not an then return end
-                    ccf = an * ccf
-                end
                 c.CameraType = Enum.CameraType.Scriptable
-                c.CFrame = ccf
+                c.CFrame = camC[ci]
                 if camF[ci] then c.FieldOfView = camF[ci] end
             end)
         end
@@ -3280,7 +2761,7 @@ track(UIS.InputBegan:Connect(function(input, gp)
             if Replay.playing then Replay.stop() else Replay.start(pcfg.selectedMacro) end
             return
         elseif kn == "F6" then
-            if not TABS[State.mode].spawnLock then Recorder.addPosition() end
+            if not TABS[State.mode].fixed then Recorder.addPosition() end
             return
         end
     end
@@ -3525,12 +3006,6 @@ function U.tryAutoPlay(reason)
     if not tid then return end
     setMode(tid)
     local name = pcfg.selectedMacro
-    -- карта в новом матче может ещё грузиться: ждём точку карты (до 8 сек), иначе позиции не пересчитать
-    local waited = 0
-    while State.Alive and not currentAnchor() and waited < 8 do
-        task.wait(0.5)
-        waited = waited + 0.5
-    end
     if os.clock() - lastAutoStart < 15 then return end
     if Replay.playing then
         if reason ~= "new match" then return end
@@ -3737,7 +3212,7 @@ task.spawn(function()
                 if Replay.playing then Replay.stop() else Replay.start(pc.selectedMacro) end
             end,
         })
-        if not def.spawnLock then
+        if not def.fixed then
             T.tab:CreateButton({
                 Name = "Position",
                 Callback = function()
@@ -3766,12 +3241,6 @@ task.spawn(function()
                 saveAll()
             end,
         })
-        if def.spawnLock then
-            T.tab:CreateToggle({
-                Name = "Remove other spawns", CurrentValue = pc.spawnLock == true,
-                Callback = function(v) pc.spawnLock = v saveAll() end,
-            })
-        end
         T.tab:CreateToggle({
             Name = "Auto Execute", CurrentValue = pc.autoExec and true or false,
             Callback = function(v)
@@ -3799,7 +3268,7 @@ task.spawn(function()
         })
 
         local okA, errA = pcall(function()
-        if def.spawnLock then
+        if def.fixed then
             T.tab:CreateToggle({
                 Name = "Humanize", CurrentValue = pc.humanize ~= false,
                 Callback = function(v) pc.humanize = v saveAll() end,
